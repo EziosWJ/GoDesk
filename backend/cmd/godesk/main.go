@@ -27,6 +27,7 @@ import (
 	"godesk/internal/privileges"
 	"godesk/internal/services"
 	"godesk/internal/terminal"
+	"godesk/internal/update"
 	"godesk/internal/webshortcuts"
 	"godesk/internal/webui"
 
@@ -52,6 +53,11 @@ func command(ctx context.Context, args []string, stdout io.Writer) error {
 			}
 			fmt.Fprintf(stdout, "godesk %s\n", buildinfo.Format())
 			return nil
+		case "update":
+			if len(args) != 1 {
+				return errors.New("update 不接受额外参数")
+			}
+			return update.Run(ctx, stdout)
 		case "reset-password":
 			return resetPassword(ctx, args[1:])
 		case "--setup-sudo", "--check-sudo", "--remove-sudo", "--file-operation", "--port-operation", "--process-operation":
@@ -84,10 +90,12 @@ func command(ctx context.Context, args []string, stdout io.Writer) error {
 	if *setupSudo || *checkSudo || *removeSudo {
 		return errors.New("sudo commands must be run on their own")
 	}
-	return run(ctx, *listen, *dataDir, *serviceBackend)
+	return update.Serve(ctx, func(ctx context.Context, ready func(net.Addr) error) error {
+		return run(ctx, *listen, *dataDir, *serviceBackend, ready)
+	})
 }
 
-func run(ctx context.Context, address, dataDir, serviceBackend string) error {
+func run(ctx context.Context, address, dataDir, serviceBackend string, ready func(net.Addr) error) (err error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
 	}
@@ -100,7 +108,11 @@ func run(ctx context.Context, address, dataDir, serviceBackend string) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() {
+		if closeErr := db.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close SQLite database: %w", closeErr))
+		}
+	}()
 
 	credentials, err := auth.Open(ctx, db)
 	if err != nil {
@@ -160,10 +172,14 @@ func run(ctx context.Context, address, dataDir, serviceBackend string) error {
 		Handler:           httpserver.New(db, credentials, terminals, monitoring, healthEngine, serviceManager, extensionHandler, webui.Handler()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	defer server.Close()
 	serveErr := make(chan error, 1)
 	go func() {
 		serveErr <- server.Serve(listener)
 	}()
+	if err := ready(listener.Addr()); err != nil {
+		return err
+	}
 	slog.Info("goDesk started", "listen", listener.Addr(), "database", dbPath)
 
 	select {

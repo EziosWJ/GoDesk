@@ -1,0 +1,99 @@
+.markdown-reader {
+  height: 100%;
+  overflow: auto;
+  scroll-padding-block: 20px;
+}
+
+.markdown-document {
+  max-width: 1600px;
+  min-height: 100%;
+  margin-inline: auto;
+  padding-block: clamp(16px, 5%, 40px);
+  padding-inline: clamp(16px, 3%, 32px);
+  color: var(--godesk-fg);
+  font-size: 15px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.markdown-document > :first-child { margin-block-start: 0; }
+.markdown-document > :last-child { margin-block-end: 0; }
+
+.markdown-document :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: 1.45em 0.5em;
+  font-weight: 650;
+  line-height: 1.28;
+}
+
+.markdown-document h1 { font-size: 2em; }
+.markdown-document h2 { font-size: 1.55em; }
+.markdown-document h3 { font-size: 1.25em; }
+.markdown-document h4 { font-size: 1.1em; }
+.markdown-document h6 { color: var(--godesk-muted); }
+
+.markdown-document :is(h1, h2) {
+  padding-block-end: 0.3em;
+  border-bottom: 1px solid var(--godesk-divider);
+}
+
+.markdown-document :is(p, ul, ol, pre, blockquote, .markdown-table, hr) { margin-block: 0 1em; }
+.markdown-document :is(ul, ol) { padding-inline-start: 1.65em; }
+.markdown-document ul { list-style: disc; }
+.markdown-document ol { list-style: decimal; }
+.markdown-document li + li { margin-block-start: 0.2em; }
+.markdown-document li > :is(ul, ol) { margin-block: 0.2em 0; }
+.markdown-document .task-list-item { list-style: none; }
+.markdown-document .task-list-item input { margin-inline: -1.25em 0.4em; }
+
+.markdown-document :is(a, button[data-markdown-path]) {
+  color: var(--godesk-accent);
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+
+.markdown-document button[data-markdown-path] {
+  max-width: 100%;
+  text-align: start;
+}
+
+.markdown-document :focus-visible,
+.markdown-document:focus-visible {
+  outline: 2px solid var(--godesk-focus);
+  outline-offset: -2px;
+}
+
+.markdown-document blockquote {
+  padding-inline: 0.9em;
+  border-inline-start: 3px solid var(--godesk-border);
+  color: var(--godesk-muted);
+}
+
+.markdown-document blockquote > :last-child { margin-block-end: 0; }
+
+.markdown-document code {
+  padding: 0.1em 0.28em;
+  border-radius: var(--godesk-radius-control);
+  background: var(--godesk-subtle);
+  font-size: 0.9em;
+}
+
+.markdown-document pre {
+  overflow-x: auto;
+  padding: 0.85em 1em;
+  border-radius: var(--godesk-radius-control);
+  background: var(--godesk-subtle);
+  overflow-wrap: normal;
+}
+
+.markdown-document pre code { padding: 0; background: none; }
+.markdown-table { overflow-x: auto; }
+.markdown-table table { width: max-content; min-width: min(100%, 18ch); }
+
+.markdown-table :is(th, td) {
+  padding: 0.3em 0.7em;
+  border: 1px solid var(--godesk-border);
+}
+
+.markdown-table :is(th, tbody tr:nth-child(even)) { background: var(--godesk-subtle); }
+.markdown-document img { display: inline-block; max-width: 100%; height: auto; }
+.markdown-document hr { border-color: var(--godesk-border); }

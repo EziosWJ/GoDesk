@@ -21,10 +21,13 @@ export type TextFileDescriptor = {
   type: string
 }
 
+const markdownType: TextFileDescriptor = { language: 'markdown', type: 'Markdown 文档' }
+
 const extensionTypes: Record<string, TextFileDescriptor> = {
   txt: { language: 'plaintext', type: '文本文档' },
   log: { language: 'plaintext', type: '日志文件' },
-  md: { language: 'markdown', type: 'Markdown 文档' },
+  md: markdownType,
+  markdown: markdownType,
   json: { language: 'json', type: 'JSON 文件' },
   yaml: { language: 'yaml', type: 'YAML 文件' },
   yml: { language: 'yaml', type: 'YAML 文件' },

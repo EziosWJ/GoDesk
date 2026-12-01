@@ -1,9 +1,9 @@
 import {
-  useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore,
+  lazy, Suspense, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore,
   type KeyboardEvent, type Ref,
 } from 'react'
 import { flushSync } from 'react-dom'
-import { FilePenLine, FilePlus, FolderOpen, Minus, Plus, RefreshCw, Save, SaveAll, WrapText, X } from 'lucide-react'
+import { Eye, FilePenLine, FilePlus, FolderOpen, Minus, Plus, RefreshCw, Save, SaveAll, WrapText, X } from 'lucide-react'
 import {
   announceFileChange, errorMessage, FileError, filename, parentPath, readText, subscribeToFileChanges, writeText,
   type Conflict, type PathChange,
@@ -18,6 +18,7 @@ const fontSizeStorageKey = 'godesk-editor-font-size'
 const minFontSize = 11
 const maxFontSize = 28
 const defaultFontSize = 14
+const MarkdownPreview = lazy(() => import('./text-editor/MarkdownPreview'))
 
 type Draft = {
   id: string
@@ -41,6 +42,10 @@ type Dialog =
 
 export type EditorWindowHandle = { requestClose: () => void }
 export type EditorOpenRequest = { path: string; elevated: boolean; readOnly: boolean }
+
+function hasMarkdownPreview(draft: Draft): draft is Draft & { path: string } {
+  return !!draft.readOnly && !!draft.path && detectTextLanguage(draft.name).language === 'markdown'
+}
 
 function isDirty(draft: Draft) {
   return draft.text !== draft.savedText
@@ -98,6 +103,7 @@ export function TextEditorApp({ ref, openRequest, onClose }: {
 }) {
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [activeId, setActiveId] = useState<string>()
+  const [previewSection, setPreviewSection] = useState<{ id: string; fragment: string }>()
   const [dialog, setDialog] = useState<Dialog>()
   const [status, setStatus] = useState('')
   const [saving, setSaving] = useState(false)
@@ -149,14 +155,21 @@ export function TextEditorApp({ ref, openRequest, onClose }: {
     persistPreference(fontSizeStorageKey, String(defaultFontSize))
   }
 
-  const openDocument = useEffectEvent(async (target: EditorOpenRequest) => {
+  async function openDocument(target: EditorOpenRequest, link?: { fragment?: string }) {
+    openController.current?.abort()
     const existing = drafts.find(draft => draft.path === target.path &&
       !!draft.elevated === target.elevated && !!draft.readOnly === target.readOnly)
+    function selectDocument(id: string) {
+      const fragment = link?.fragment
+      setActiveId(id)
+      setPreviewSection(fragment ? { id, fragment } : undefined)
+      if (!fragment) requestAnimationFrame(() => focusTab(id))
+    }
+
     setStatus('')
-    if (existing && !target.readOnly) {
-      setActiveId(existing.id)
+    if (existing && (!target.readOnly || link)) {
+      selectDocument(existing.id)
       setLoading(false)
-      requestAnimationFrame(() => focusTab(existing.id))
       return
     }
     const controller = new AbortController()
@@ -172,8 +185,7 @@ export function TextEditorApp({ ref, openRequest, onClose }: {
         if (current.some(item => item.id === id)) return current.map(item => item.id === id ? draft : item)
         return [...current, draft]
       })
-      setActiveId(id)
-      requestAnimationFrame(() => focusTab(id))
+      selectDocument(id)
     } catch (error) {
       if (!controller.signal.aborted) {
         const reason = error instanceof FileError && error.code === 'permission' ? '没有权限读取文件：' : ''
@@ -182,13 +194,14 @@ export function TextEditorApp({ ref, openRequest, onClose }: {
     } finally {
       if (openController.current === controller) setLoading(false)
     }
-  })
+  }
+
+  const openRequestedDocument = useEffectEvent(openDocument)
 
   useEffect(() => {
     if (!openRequest || handledRequest.current === openRequest) return
     handledRequest.current = openRequest
-    openController.current?.abort()
-    void openDocument(openRequest)
+    void openRequestedDocument(openRequest)
     return () => {
       handledRequest.current = undefined
       openController.current?.abort()
@@ -483,7 +496,10 @@ export function TextEditorApp({ ref, openRequest, onClose }: {
                 onClick={() => setActiveId(draft.id)} onKeyDown={event => handleTabKey(event, index)}>
                 <span className="truncate">{name}</span>
                 {draft.elevated && <span>管理员</span>}
-                {draft.readOnly && <span>只读预览</span>}
+                {draft.readOnly && <span className="editor-tab-preview" title="只读预览">
+                  <Eye size={14} aria-hidden="true" />
+                  <span className="sr-only">只读预览</span>
+                </span>}
                 {isDirty(draft) && <span className="editor-dirty" role="img" aria-label="未保存" />}
               </button>
               <button type="button" className="editor-tab-close" aria-label={`关闭 ${name}`} onClick={() => requestClose(draft.id)}>
@@ -497,7 +513,11 @@ export function TextEditorApp({ ref, openRequest, onClose }: {
         {drafts.length ? drafts.map(draft => (
           <div key={draft.id} role="tabpanel" id={`${draft.id}-panel`} aria-labelledby={`${draft.id}-tab`}
             className="editor-panel" hidden={activeId !== draft.id}>
-            <TextEditor documentId={draft.id} value={draft.text}
+            {hasMarkdownPreview(draft) ? <Suspense fallback={<div className="editor-empty" role="status">正在加载 Markdown 预览…</div>}>
+              <MarkdownPreview text={draft.text} path={draft.path} elevated={!!draft.elevated}
+                section={previewSection?.id === draft.id ? previewSection : undefined}
+                onOpen={(path, fragment) => void openDocument({ path, elevated: !!draft.elevated, readOnly: true }, { fragment })} />
+            </Suspense> : <TextEditor documentId={draft.id} value={draft.text}
               language={detectTextLanguage(draft.name).language} theme={theme}
               wordWrap={wordWrap} fontSize={fontSize} readOnly={saving || draft.readOnly || draft.reloading}
               onFontSizeChange={adjustFontSize}
@@ -505,7 +525,7 @@ export function TextEditorApp({ ref, openRequest, onClose }: {
                 if (!draft.readOnly && !draft.reloading) {
                   setDrafts(current => current.map(item => item.id === draft.id && !item.reloading ? { ...item, text } : item))
                 }
-              }} />
+              }} />}
           </div>
         )) : <div className="editor-empty">
           <FilePenLine size={30} strokeWidth={1.5} aria-hidden="true" />
@@ -517,27 +537,29 @@ export function TextEditorApp({ ref, openRequest, onClose }: {
           {saving ? '正在保存…' : loading ? '正在读取主机文件…' : status || (unavailable ? '原文件已不可编辑，可另存为新文件。' : '')}
         </span>
         <div className="editor-status-controls">
-          <button type="button" className="app-control editor-status-btn" aria-pressed={wordWrap === 'on'}
-            title={wordWrap === 'on' ? '自动换行：开' : '自动换行：关'} onClick={toggleWordWrap}>
-            <WrapText size={14} aria-hidden="true" />
-            <span>{wordWrap === 'on' ? '自动换行' : '不换行'}</span>
-          </button>
-          <div className="editor-zoom-group" role="group" aria-label="字号调整">
-            <button type="button" className="app-control editor-status-btn" aria-label="减小字号" title="减小字号"
-              disabled={fontSize <= minFontSize} onClick={() => adjustFontSize(-1)}>
-              <Minus size={13} aria-hidden="true" />
+          {(!active || !hasMarkdownPreview(active)) && <>
+            <button type="button" className="app-control editor-status-btn" aria-pressed={wordWrap === 'on'}
+              title={wordWrap === 'on' ? '自动换行：开' : '自动换行：关'} onClick={toggleWordWrap}>
+              <WrapText size={14} aria-hidden="true" />
+              <span>{wordWrap === 'on' ? '自动换行' : '不换行'}</span>
             </button>
-            <button type="button" className="app-control editor-status-btn editor-font-size"
-              aria-label={`当前字号 ${fontSize}px，点击重置为 ${defaultFontSize}px`}
-              title={fontSize === defaultFontSize ? `字号 ${fontSize}px（支持 Ctrl+滚轮缩放）` : `点击重置为 ${defaultFontSize}px`}
-              onClick={resetFontSize}>
-              {fontSize}px
-            </button>
-            <button type="button" className="app-control editor-status-btn" aria-label="增大字号" title="增大字号"
-              disabled={fontSize >= maxFontSize} onClick={() => adjustFontSize(1)}>
-              <Plus size={13} aria-hidden="true" />
-            </button>
-          </div>
+            <div className="editor-zoom-group" role="group" aria-label="字号调整">
+              <button type="button" className="app-control editor-status-btn" aria-label="减小字号" title="减小字号"
+                disabled={fontSize <= minFontSize} onClick={() => adjustFontSize(-1)}>
+                <Minus size={13} aria-hidden="true" />
+              </button>
+              <button type="button" className="app-control editor-status-btn editor-font-size"
+                aria-label={`当前字号 ${fontSize}px，点击重置为 ${defaultFontSize}px`}
+                title={fontSize === defaultFontSize ? `字号 ${fontSize}px（支持 Ctrl+滚轮缩放）` : `点击重置为 ${defaultFontSize}px`}
+                onClick={resetFontSize}>
+                {fontSize}px
+              </button>
+              <button type="button" className="app-control editor-status-btn" aria-label="增大字号" title="增大字号"
+                disabled={fontSize >= maxFontSize} onClick={() => adjustFontSize(1)}>
+                <Plus size={13} aria-hidden="true" />
+              </button>
+            </div>
+          </>}
           {active && <span className="editor-status-lang">{detectTextLanguage(active.name).type}</span>}
         </div>
       </footer>

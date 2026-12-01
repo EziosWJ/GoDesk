@@ -16,6 +16,7 @@ import {
   regularFile, subscribeToFileChanges, uploadFile, writeOwnership, writePermissions, type Conflict, type ExtractMode, type HostFile,
 } from './hostFiles'
 import { TerminalError } from './terminal'
+import { detectTextLanguage } from './text-editor/languages'
 
 type Command = MenuCommand & { group: 'open' | 'edit' | 'organize' | 'transfer' | 'delete' }
 type Popup = MenuAnchor & { groups: MenuGroup[]; kind: 'context' | 'actions' | 'layout' | 'sort'; layer: HTMLElement; zIndex: number }
@@ -86,6 +87,10 @@ function readSort(): SortSpec {
     // Use default sort when storage is unavailable or malformed.
   }
   return defaultSort
+}
+
+function markdownFile(file: HostFile) {
+  return regularFile(file) && detectTextLanguage(file.name).language === 'markdown'
 }
 
 function extensionKey(file: HostFile) {
@@ -229,8 +234,9 @@ function FilePropertyActions({ file, open, elevated }: { file: HostFile; open: (
 
   const regular = regularFile(file)
   const image = imageFile(file)
+  const markdown = markdownFile(file)
   const openable = file.directory || regular || file.targetError
-  const OpenIcon = image ? ImageIcon : regular ? Pencil : FolderOpen
+  const OpenIcon = image ? ImageIcon : markdown ? Eye : regular ? Pencil : FolderOpen
   return <div className="file-property-actions">
     {managedFile(file) && <div className="file-property-edits">
       <button className="app-control" ref={editOwnership} onClick={() => start({ kind: 'ownership',
@@ -244,7 +250,7 @@ function FilePropertyActions({ file, open, elevated }: { file: HostFile; open: (
     </div>}
     {openable && <button className="app-control file-property-open" onClick={open}>
       <OpenIcon size={16} aria-hidden="true" />
-      {file.directory ? '打开文件夹' : image ? '打开图片' : regular ? '在文本编辑器中打开' : '打开链接'}
+      {file.directory ? '打开文件夹' : image ? '打开图片' : markdown ? '打开' : regular ? '在文本编辑器中打开' : '打开链接'}
     </button>}
   </div>
 }
@@ -671,7 +677,7 @@ export function FileManager({ onOpenText, onOpenTerminal }: {
     }
   }
 
-  function openEntry(file: HostFile, readOnly = false) {
+  function openEntry(file: HostFile, readOnly = markdownFile(file)) {
     const asRoot = elevated || runningAsRoot === true
     if (file.directory) navigate(file.id)
     else if (imageFile(file)) showModal({ kind: 'image', file, elevated: asRoot })
@@ -793,9 +799,10 @@ export function FileManager({ onOpenText, onOpenTerminal }: {
     const canEdit = !!path && !directoryError && !operation
     const actionable = items.length > 0 && items.length === ids.length && items.every(managedFile)
     const result: Command[] = []
+    const markdown = !!entry && markdownFile(entry)
     if (entry && (entry.directory || regularFile(entry) || entry.targetError)) result.push({
-      label: entry.directory ? '打开' : imageFile(entry) ? '打开图片' : regularFile(entry) ? '在文本编辑器中打开' : '打开链接',
-      icon: imageFile(entry) ? ImageIcon : regularFile(entry) ? Pencil : FolderOpen,
+      label: entry.directory ? '打开' : imageFile(entry) ? '打开图片' : markdown ? '预览' : regularFile(entry) ? '在文本编辑器中打开' : '打开链接',
+      icon: imageFile(entry) ? ImageIcon : markdown ? Eye : regularFile(entry) ? Pencil : FolderOpen,
       group: 'open', shortcut: 'Enter', run: () => openEntry(entry),
     })
     if (entry?.directory) {
@@ -805,7 +812,9 @@ export function FileManager({ onOpenText, onOpenTerminal }: {
       result.push({ label: '在此打开终端', icon: Terminal, group: 'open', run: () => void openTerminalHere(path) })
     }
     if (entry && regularFile(entry)) result.push(
-      { label: '预览', icon: Eye, group: 'open', run: () => openEntry(entry, true) },
+      markdown
+        ? { label: '在文本编辑器中打开', icon: Pencil, group: 'open', run: () => openEntry(entry, false) }
+        : { label: '预览', icon: Eye, group: 'open', run: () => openEntry(entry, true) },
       { label: '下载', icon: Download, group: 'open', run: () => downloadSelection([entry]) },
     )
     else if (canDownloadItems(items)) result.push(

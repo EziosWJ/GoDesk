@@ -43,7 +43,10 @@
   min-width: 0;
   min-height: var(--godesk-control);
   padding: 3px 8px 3px 12px;
+  white-space: nowrap;
 }
+
+.editor-tab-preview { display: inline-flex; flex: none; color: var(--godesk-muted); }
 
 .editor-tab-close {
   display: grid;

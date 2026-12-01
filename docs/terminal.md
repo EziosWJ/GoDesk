@@ -1,5 +1,7 @@
 # 终端与会话管理
 
+桌面插件可打开 Shell、接入现有会话，或在原生 PTY 启动 CLI。终端窗口和会话列表行的「更多」会显示运行中插件贡献的动作。接口和验收状态见[桌面应用扩展契约](extensions.md#桌面应用扩展契约)。
+
 「终端」和「会话管理」各有独立的桌面和开始菜单入口，打开后在任务栏按各自应用显示。它们共用 goDesk 管理的 Shell 会话，Shell 以 goDesk 的运行账号在被管理主机上运行。
 
 - 每次启动「终端」都新建一个会话并打开终端窗口。也支持从文件管理器的目录或空白处右键菜单选择「在此打开终端」，以指定目录作为初始工作目录启动会话。创建失败时显示错误（如工作目录对运行账号无权限），可以再次启动重试。终端窗口显示 Shell 和底部状态栏。
@@ -30,6 +32,8 @@
 | --- | --- | --- |
 | `GET /api/v1/terminal/sessions` | | `200` 会话数组 |
 | `POST /api/v1/terminal/sessions` | `{}` 或 `{"cwd":"/abs/dir"}` | `201` 新会话 |
+| `POST /api/v1/terminal/sessions/run` | `{"program":"程序名","args":["参数"],"cwd":"/abs/dir"}` | `201` 新 PTY 会话 |
+| `GET /api/v1/terminal/sessions/{id}` | | `200` 运行中的会话，或 `404`（`session_not_found`） |
 | `PATCH /api/v1/terminal/sessions/{id}` | `{"name":"构建"}` | `200` 更新后的会话 |
 | `DELETE /api/v1/terminal/sessions/{id}` | | `204` |
 | `GET /api/v1/terminal/sudo` | | `200` 免密 sudo 可用时为 `{}`，否则返回含 `setupCommand` 的对象 |
@@ -39,6 +43,8 @@
 会话字段为 `id`、`name`、`createdAt`、`lastAttachedAt`、`attached`、`controllerClientId` 和 `scrollbackLines`。`attached` 表示至少有一个连接。`controllerClientId` 为控制窗口的连接标识，无控制窗口时为 `null`。时间戳采用 RFC 3339，尚未接入时 `lastAttachedAt` 为 `null`。窗口是否最小化由各自桌面决定。无效输入返回 `400`，不存在的会话返回 `404`，未登录返回 `401`。
 
 `POST /api/v1/terminal/sessions` 接受可选的 `cwd` 字段（Linux 绝对路径）指定初始工作目录。终端始终以 goDesk 运行账号启动，不会隐式提权为 root；服务端使用运行账号的搜索（执行）权限校验 `cwd`，失败时返回 JSON `{code, message}`：无效路径返回 `400`（`invalid_cwd`）、非目录返回 `400`（`cwd_not_directory`）、目录不存在返回 `404`（`cwd_not_found`）、运行账号无权限访问返回 `403`（`cwd_permission_denied`）。
+
+`POST /api/v1/terminal/sessions/run` 接收绝对可执行路径或服务进程 `PATH` 中的命令名。`args` 和 `cwd` 可省略。宿主将参数数组直接交给程序，并沿用普通 Shell 的工作目录规则。程序启动失败返回 `422`（`program_start_failed`）。程序自行退出后，会话结束并从运行中的会话列表移除。
 
 ## WebSocket
 

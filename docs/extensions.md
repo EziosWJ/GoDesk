@@ -2,6 +2,8 @@
 
 本文定义嵌入 GoDesk 与独立 `ext` 两种宿主模式共用的插件契约，对应当前 GoDesk v0.1.0。插件包、生命周期、数据格式和 HTTP/WS 行为由两个入口共同实现。实现细节与更多示例见 Extension Host 仓库的 [README](https://github.com/EziosWJ/Extension-Host/blob/main/README.md)、[原生插件契约](https://github.com/EziosWJ/Extension-Host/blob/main/docs/native-plugins.md) 和 [插件命名与市场规范](https://github.com/EziosWJ/Extension-Host/blob/main/docs/plugin-naming-and-marketplace-spec.md)。
 
+桌面应用扩展需要配套的 GoDesk 和 Extension Host。当前可用本地 `go.work` 联调两个仓库的实现。
+
 ## 运行模式与信任
 
 Extension Host 由独立仓库 [EziosWJ/Extension-Host](https://github.com/EziosWJ/Extension-Host) 交付。该仓库拥有插件运行引擎、独立命令 `ext` 和按需从 GoDesk 抽取的通用主机能力。首版优先共享 systemd 实现。
@@ -85,6 +87,7 @@ native/worker
 | `entry.web`、`entry.lua`、`entry.native` | 可选入口，分别对应 Web、Lua 与原生可执行插件。至少声明一个。原生入口位于 `native/` 下，不能与 Lua 入口组合。 |
 | `native` | 原生插件声明：`platform` 为 `linux-amd64` 或 `linux-arm64`；`exports` 为公开方法名；`webApi: true` 允许浏览器经 `/extensions/{id}/api/` 访问，且要求同时声明 `entry.web`。 |
 | `config` | 可选配置字段描述，见下表。 |
+| `contributes.desktopActions` | 可选桌面菜单动作，见[桌面应用扩展契约](#桌面应用扩展契约)。 |
 | `description` | 可选的一句话英文简介。`ext validate --strict` 要求非空、单行且不超过 160 字符。 |
 | `author` | 可选作者信息 `{ "name", "url"?, "email"? }`。严格模式要求 `author.name`。 |
 | `license` | 可选 SPDX 许可证标识，例如 `"MIT"` 或 `"Apache-2.0"`。严格模式必填。 |
@@ -216,6 +219,60 @@ GoDesk 和独立管理界面以同源 iframe 装载插件 Web 入口。业务前
   - 确认框会尽量在本地读取 ZIP 根目录 `manifest.json` 以展示旧版本到新版本的变更，同版本覆盖或降级时给出温和提示，确认后调用 `POST /api/v1/extensions/{id}/upgrade` 并反馈升级及重启结果。
 
 双模式路径一致。嵌入模式将这些入口接入 GoDesk 会话验证。插件启用和启动后可以访问其运行入口，停止或禁用后宿主关闭该实例的现有事件订阅。窗口关闭只结束该窗口的订阅。插件在自己的命名空间下定义业务请求、响应和事件内容。Host 根据当前路由选择插件实例，并处理包不存在、实例未运行和实例执行失败等宿主级错误。
+
+## 桌面应用扩展契约
+
+Extension Host 解析并校验插件的菜单声明，在插件列表与详情中公开 `contributes.desktopActions`。GoDesk 桌面负责菜单、原生窗口和插件通信。独立 `ext` 可以安装和校验带声明的插件。桌面接口 v1 由 GoDesk 桌面中的插件 iframe 提供。独立 `ext` 和浏览器独立标签页中的插件可通过等待 `ready` 判断桌面接口可用性。
+
+### 插件贡献的菜单动作
+
+`contributes.desktopActions` 是有序数组，每项为 `{id, label, locations}`。`id` 在同一插件内唯一，作为稳定标识。`id` 和 `label` 均须为非空字符串，`label` 是显示文本。`locations` 是下表中的一个或多个位置。同一动作可以同时出现在多个位置。声明桌面动作的包须有 `entry.web`。省略此字段的插件照常安装和运行。
+
+| `locations` 值 | GoDesk 入口 | 点击时传入的 `context` |
+| --- | --- | --- |
+| `files.context` | 文件管理器右键菜单 | `{ path }`。单个文件夹用该目录，空白、文件或多选用当前目录。 |
+| `files.more` | 文件管理器工具栏「更多」 | `{ path }`。单选文件夹用该目录，其余情况用当前目录。 |
+| `terminal.menu` | 终端窗口「更多」 | `{ sessionId }`。当前窗口所连接的终端会话。 |
+| `terminalSessions.row` | 会话管理列表行「更多」 | `{ sessionId }`。当前行对应的终端会话。 |
+
+路径是被管理主机上的绝对目录路径。文件管理器有可用的目标目录时显示目录动作。终端事件只传会话 ID。终端创建时指定的目录与 Shell 执行 `cd` 后的目录各有含义，v1 不提供实时工作目录。
+
+菜单只显示已启用且正在运行的插件。安装、启用、启动、停止、禁用、升级或卸载后，通过现有扩展目录刷新更新当前桌面，无需重启应用。从其他设备变更状态后，下次重新加载扩展目录时生效。点击时使用当时的目标，重新确认插件可以打开。GoDesk 打开或聚焦该插件的桌面窗口，并把动作 ID、菜单位置和上下文交给该窗口。每次点击各交付一次，包括窗口冷启动和已打开的情况。插件窗口在握手前关闭时，丢弃该窗口的待交付动作。
+
+### 桌面通信
+
+插件的 Web 入口通过 `window.postMessage` 与桌面交换普通 JSON 对象。双方使用当前同源地址作为 `targetOrigin`，校验消息来源窗口和 origin。GoDesk 通过发送消息的 iframe 确定插件身份。每条消息有 `channel: "godesk.desktop"`、`version: 1` 和下表的 `type`，其余字段如下。
+
+| 方向 | `type` | 字段与行为 |
+| --- | --- | --- |
+| 插件 → 桌面 | `hello` | 插件注册接收监听后发送。插件可用有限等待探测桌面接口。 |
+| 桌面 → 插件 | `ready` | `methods` 为当前支持的方法名数组。桌面随后按点击顺序交付该窗口等待中的动作。 |
+| 桌面 → 插件 | `action` | `actionId`、`location`、`context`，见菜单位置表。 |
+| 插件 → 桌面 | `request` | `id`、`method`、`params`。`id` 由插件生成，可以是非空字符串或有限数值，在该窗口未完成请求中唯一。 |
+| 桌面 → 插件 | `response` | 返回相同的 `id`。成功时有 `result`，失败时有 `error: { code, message }`。 |
+
+### 插件调用原生应用
+
+| `method` | `params` | `result` 与行为 |
+| --- | --- | --- |
+| `files.openDirectory` | `{ path }` | `{ path }`。打开或聚焦文件管理器，成功导航后返回目录路径。 |
+| `files.pickDirectory` | `{ initialDirectory? }` | `{ path }`。使用 GoDesk 的文件夹选择器返回选中的主机目录。用户取消时返回 `null`。 |
+| `terminal.openShell` | `{ cwd? }` | `{ sessionId }`。创建并打开普通原生 Shell，沿用终端默认目录规则。 |
+| `terminal.openSession` | `{ sessionId }` | `{ sessionId }`。打开或聚焦指定会话，沿用现有会话的控制权规则。 |
+| `terminal.run` | `{ cwd?, program, args? }` | `{ sessionId }`。在原生 PTY 中直接启动程序，使用 GoDesk 运行账号，参数以数组传递。 |
+
+`path`、`initialDirectory` 和 `cwd` 在提供时使用主机绝对路径。目录操作沿用文件管理器的普通运行账号模式。`program` 是绝对可执行路径或通过服务进程 `PATH` 查找的命令名，`args` 是字符串数组，默认空数组。`terminal.run` 直接传递程序和参数。需要 Shell 语法时由调用方显式选择 Shell。终端走 [现有终端与会话管理](terminal.md)，包含输入、回看、断线重连和接管。关闭插件窗口或停止、禁用插件后，已启动的终端继续运行。交互式 CLI 退出时会话结束。
+
+参数无效、目录访问失败、会话已不存在或程序启动失败时，请求返回含 `code` 和 `message` 的错误。未知方法返回 `unsupported_method`。目录选择过程中关闭插件窗口时关闭对应选择器；响应只发给发起请求的窗口。文件管理器或终端打开后按各自原生窗口的生命周期管理。
+
+### 验收范围
+
+- 用测试夹具覆盖四个菜单位置、右键和「更多」的目录规则、会话行目标、冷启动与已打开窗口的动作交付，以及插件启停后的菜单更新。
+- 覆盖打开并导航到目录、目录选择确认与取消、打开新 Shell、接回已有会话、按参数启动交互式 CLI、退出后结束会话，以及插件关闭或停用后终端仍可接回。
+- 使用实际设备和中文输入法在原生终端验证组词、选字上屏和回车提交。自动化测试可另行覆盖 UTF-8 输入链路。
+- 本阶段交付 GoDesk 和 Extension Host 的能力。验证用测试夹具无需作为插件包交付。
+
+当前验收使用本地 `go.work`、临时夹具和 Playwright Chromium。浏览器联调覆盖了四处菜单的目标、扩展启停和升级卸载后的更新、握手前动作的顺序与关闭后丢弃、目录选择、会话接入和交互式 CLI。独立 `ext` 已验证 Manifest 校验、安装和无桌面握手的行为。Go 测试验证了 UTF-8 字节经过 PTY 的输入和回显，Chromium 验证了粘贴中文后按回车提交。实体设备上的中文输入法组词、选字上屏和回车提交待验收。
 
 ## 独立开发命令
 

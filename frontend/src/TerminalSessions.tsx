@@ -1,3 +1,5 @@
+import { TerminalDesktopMenu } from './extensions/TerminalDesktopMenu'
+import type { DesktopCommands } from './extensions/desktop'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AppWindow, CircleStop, KeyRound, Pencil, Plus, RefreshCw, SquareTerminal, type LucideIcon } from 'lucide-react'
 import type { WindowState } from '@surdeddd/wmkit'
@@ -22,7 +24,8 @@ function SessionActionButton({ label, icon: Icon, disabled, danger, onClick }: {
   )
 }
 
-export function TerminalSessions({ active, windows, onOpen, onRename }: {
+export function TerminalSessions({ active, windows, onOpen, onRename, extensionCommands }: {
+  extensionCommands: DesktopCommands
   active: boolean
   windows: Readonly<Record<string, Pick<WindowState, 'stage' | 'meta'>>>
   onOpen: (session: TerminalSession, takeControl?: boolean) => void
@@ -174,6 +177,9 @@ export function TerminalSessions({ active, windows, onOpen, onRename }: {
                     onClick={() => startAction('rename', session)} />
                   <SessionActionButton label="结束会话" icon={CircleStop} danger disabled={pending}
                     onClick={() => startAction('end', session)} />
+                  {active && <TerminalDesktopMenu row commands={extensionCommands({
+                    location: 'terminalSessions.row', context: { sessionId: session.id },
+                  })} />}
                 </div>
               </li>
             )

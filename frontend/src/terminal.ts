@@ -44,6 +44,9 @@ async function request<T>(path: string, method = 'GET', body?: object, signal?: 
 
 export const terminalApi = {
   list: (signal?: AbortSignal) => request<TerminalSession[]>(sessionsPath, 'GET', undefined, signal),
+  get: (id: string, signal?: AbortSignal) => request<TerminalSession>(sessionPath(id), 'GET', undefined, signal),
+  run: (options: { cwd?: string; program: string; args?: string[] }) =>
+    request<TerminalSession>(sessionsPath + '/run', 'POST', options),
   create: (options?: { cwd?: string }) =>
     request<TerminalSession>(sessionsPath, 'POST', options?.cwd ? { cwd: options.cwd } : {}),
   rename: (id: string, name: string) => request<TerminalSession>(sessionPath(id), 'PATCH', { name }),

@@ -3,7 +3,7 @@ import * as Menu from '@radix-ui/react-menu'
 import { Check, ChevronRight, type LucideIcon } from 'lucide-react'
 import './styles/command-menu.css'
 
-type MenuItem = { label: string; icon: LucideIcon; shortcut?: string; disabled?: boolean }
+type MenuItem = { key?: string; label: string; icon: LucideIcon; shortcut?: string; disabled?: boolean }
 
 export type MenuCommand = MenuItem & {
   run: () => void
@@ -83,25 +83,25 @@ function Submenu({ item, layer, boundary, zIndex }: MenuLayer & { item: MenuBran
 
 function MenuGroups({ groups, layer, boundary, zIndex, singleChoice }: MenuLayer & { groups: MenuGroup[]; singleChoice?: boolean }) {
   return groups.filter(group => group.length).map((group, index) => (
-    <Fragment key={group[0].label}>
+    <Fragment key={group[0].key ?? group[0].label}>
       {index > 0 && <Menu.Separator className="command-menu-separator" />}
       <Menu.Group>
         {group.map(item => {
           if ('groups' in item) return (
-            <Submenu key={item.label} item={item} layer={layer} boundary={boundary} zIndex={zIndex} />
+            <Submenu key={item.key ?? item.label} item={item} layer={layer} boundary={boundary} zIndex={zIndex} />
           )
           if (singleChoice) return (
-            <Menu.RadioItem key={item.label} {...itemAttributes(item)} value={item.label} onSelect={item.run}>
+            <Menu.RadioItem key={item.key ?? item.label} {...itemAttributes(item)} value={item.label} onSelect={item.run}>
               <ItemContents item={item} />
             </Menu.RadioItem>
           )
           if (item.checked !== undefined) return (
-            <Menu.CheckboxItem key={item.label} {...itemAttributes(item)} checked={item.checked} onSelect={item.run}>
+            <Menu.CheckboxItem key={item.key ?? item.label} {...itemAttributes(item)} checked={item.checked} onSelect={item.run}>
               <ItemContents item={item} />
             </Menu.CheckboxItem>
           )
           return (
-            <Menu.Item key={item.label} {...itemAttributes(item)} data-danger={item.danger || undefined} onSelect={item.run}>
+            <Menu.Item key={item.key ?? item.label} {...itemAttributes(item)} data-danger={item.danger || undefined} onSelect={item.run}>
               <ItemContents item={item} />
             </Menu.Item>
           )

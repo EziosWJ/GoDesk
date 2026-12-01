@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -25,6 +26,8 @@ func (m *Manager) Register(mux *http.ServeMux, requireSession func(http.Handler)
 	routes := map[string]http.HandlerFunc{
 		"GET /api/v1/terminal/sessions":              m.listHTTP,
 		"POST /api/v1/terminal/sessions":             m.createHTTP,
+		"POST /api/v1/terminal/sessions/run":         m.runHTTP,
+		"GET /api/v1/terminal/sessions/{id}":         m.getHTTP,
 		"PATCH /api/v1/terminal/sessions/{id}":       m.renameHTTP,
 		"DELETE /api/v1/terminal/sessions/{id}":      m.endHTTP,
 		"GET /api/v1/terminal/sessions/{id}/connect": m.connectHTTP,
@@ -94,6 +97,68 @@ func (m *Manager) createHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, summary)
+}
+
+func (m *Manager) getHTTP(w http.ResponseWriter, r *http.Request) {
+	if session := m.session(r.PathValue("id")); session != nil {
+		session.mu.Lock()
+		ended, summary := session.ended, session.summaryLocked()
+		session.mu.Unlock()
+		if !ended {
+			writeJSON(w, http.StatusOK, summary)
+			return
+		}
+	}
+	writeRequestError(w, &requestError{http.StatusNotFound, "session_not_found", "终端会话已不存在"})
+}
+
+func (m *Manager) runHTTP(w http.ResponseWriter, r *http.Request) {
+	var form struct {
+		Cwd     string   `json:"cwd"`
+		Program string   `json:"program"`
+		Args    []string `json:"args"`
+	}
+	if !readJSON(w, r, &form) {
+		return
+	}
+	if strings.TrimSpace(form.Program) == "" || strings.ContainsRune(form.Program, 0) ||
+		(strings.ContainsRune(form.Program, '/') && !filepath.IsAbs(form.Program)) {
+		writeRequestError(w, &requestError{http.StatusBadRequest, "invalid_program", "程序必须是绝对路径或 PATH 中的命令名"})
+		return
+	}
+	for _, arg := range form.Args {
+		if strings.ContainsRune(arg, 0) {
+			writeRequestError(w, &requestError{http.StatusBadRequest, "invalid_args", "程序参数不能包含空字符"})
+			return
+		}
+	}
+	dir, cwdErr := sessionDir(form.Cwd)
+	if cwdErr != nil {
+		writeRequestError(w, cwdErr)
+		return
+	}
+	settings, err := m.settings(r.Context())
+	if err != nil {
+		failed(w, err)
+		return
+	}
+	// The process belongs to the terminal session and outlives this HTTP request.
+	summary, err := m.startCommand(settings, dir, exec.Command(form.Program, form.Args...))
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusCreated, summary)
+	case errors.Is(err, errShuttingDown):
+		writeRequestError(w, &requestError{http.StatusServiceUnavailable, "terminal_unavailable", "终端暂不可用"})
+	case errors.Is(err, os.ErrPermission):
+		// A failed exec also returns EACCES. Confirm the directory before attributing it.
+		if _, cwdErr := sessionDir(form.Cwd); cwdErr != nil {
+			writeRequestError(w, cwdErr)
+			return
+		}
+		fallthrough
+	default:
+		writeRequestError(w, &requestError{http.StatusUnprocessableEntity, "program_start_failed", err.Error()})
+	}
 }
 
 type requestError struct {

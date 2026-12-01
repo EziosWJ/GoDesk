@@ -1,5 +1,5 @@
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { DragEvent, FormEvent, KeyboardEvent, MouseEvent } from 'react'
+import { useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import type { DragEvent, FormEvent, KeyboardEvent, MouseEvent, Ref } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, ClipboardPaste, Copy, Download, Eye, EyeOff, FileArchive, HardDrive,
   Folder, FolderOpen, FolderOutput, FolderPlus, Grid2X2, House, Image as ImageIcon, Info, LayoutList, List, MapPin, MoreHorizontal, PackageOpen, Pencil, RefreshCw, Scissors, Search, Shield, Terminal, Trash2, Upload, UsersRound, X,
@@ -15,11 +15,12 @@ import {
   FileError, fileAction, filename, imageFile, managedFile, parentPath, pathCrumbs, readDirectory, readFileIdentity,
   regularFile, subscribeToFileChanges, uploadFile, writeOwnership, writePermissions, type Conflict, type ExtractMode, type HostFile,
 } from './hostFiles'
+import type { DesktopCommands } from './extensions/desktop'
 import { TerminalError } from './terminal'
 import { detectTextLanguage } from './text-editor/languages'
 
 type Command = MenuCommand & { group: 'open' | 'edit' | 'organize' | 'transfer' | 'delete' }
-type Popup = MenuAnchor & { groups: MenuGroup[]; kind: 'context' | 'actions' | 'layout' | 'sort'; layer: HTMLElement; zIndex: number }
+type Popup = MenuAnchor & { groups: MenuGroup[]; contextIds?: string[]; kind: 'context' | 'actions' | 'layout' | 'sort'; layer: HTMLElement; zIndex: number }
 type Transfer = { kind: 'move' | 'copy'; ids: string[]; target: string }
 type Job = { elevated: boolean } & (
   | { kind: 'copy' | 'move' | 'delete'; path: string; target?: string }
@@ -255,12 +256,17 @@ function FilePropertyActions({ file, open, elevated }: { file: HostFile; open: (
   </div>
 }
 
-export function FileManager({ onOpenText, onOpenTerminal }: {
+type Directory = Awaited<ReturnType<typeof readDirectory>>
+export type FileManagerHandle = { openDirectory: (directory: Directory) => void }
+
+export function FileManager({ ref, onOpenText, onOpenTerminal, extensionCommands }: {
+  ref?: Ref<FileManagerHandle>
+  extensionCommands: DesktopCommands
   onOpenText: (path: string, elevated: boolean, readOnly: boolean) => void
   onOpenTerminal: (cwd: string) => Promise<void>
 }) {
   const [history, setHistory] = useState({ locations: [] as string[], index: -1 })
-  const [directory, setDirectory] = useState<Awaited<ReturnType<typeof readDirectory>>>()
+  const [directory, setDirectory] = useState<Directory>()
   const [runningAsRoot, setRunningAsRoot] = useState<boolean>()
   const [elevated, setElevated] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -455,6 +461,12 @@ export function FileManager({ onOpenText, onOpenTerminal }: {
     }
   }, [modalKind])
 
+  function applyDirectory(data: Directory) {
+    currentPath.current = data.path
+    setDirectory(data)
+    setDirectoryError('')
+  }
+
   async function loadDirectory(next: string, navigation?: (target: string) => void, asRoot = elevated) {
     if (!navigation && navigating.current) return
     directoryRequest.current?.abort()
@@ -466,9 +478,7 @@ export function FileManager({ onOpenText, onOpenTerminal }: {
       const data = await readDirectory(next, controller.signal, asRoot)
       if (controller.signal.aborted) return
       navigation?.(data.path)
-      currentPath.current = data.path
-      setDirectory(data)
-      setDirectoryError('')
+      applyDirectory(data)
     } catch (error) {
       if (controller.signal.aborted) return
       if (navigation && currentPath.current) setFeedback(errorMessage(error))
@@ -495,7 +505,7 @@ export function FileManager({ onOpenText, onOpenTerminal }: {
     })
     let active = true
     void Promise.resolve().then(() => {
-      if (!active) return
+      if (!active || directoryRequest.current || currentPath.current) return
       return loadDirectory('', target => setHistory({ locations: [target], index: 0 }))
     })
     const unsubscribe = subscribeToFileChanges(refreshDirectory)
@@ -521,26 +531,48 @@ export function FileManager({ onOpenText, onOpenTerminal }: {
     void loadDirectory(currentPath.current, undefined, next)
   }
 
-  function navigate(next: string, historyIndex?: number) {
-    void loadDirectory(next, target => {
-      if (target !== path) {
+  function applyNavigation(target: string, historyIndex?: number, resetElevation = false) {
+    if (resetElevation) {
+      setElevated(false)
+      views.current.clear()
+      focusedEntry.current = undefined
+      anchor.current = undefined
+      setSelection([])
+    }
+    if (target !== path) {
+      if (path && !resetElevation) {
         views.current.set(path, { selection, scroll: list.current?.scrollTop ?? 0, focused: focusedEntry.current })
-        pendingView.current = target
-        focusedEntry.current = views.current.get(target)?.focused
-        anchor.current = focusedEntry.current
-        setSelection(views.current.get(target)?.selection ?? [])
-        setQuery('')
-        setRename(undefined)
-        setHistory(historyIndex === undefined
-          ? { locations: [...history.locations.slice(0, history.index + 1), target], index: history.index + 1 }
-          : { ...history, index: historyIndex })
       }
-      setFeedback('')
-      setAddress(undefined)
-      setPopup(undefined)
-      setPanel(undefined)
-    })
+      pendingView.current = target
+      focusedEntry.current = views.current.get(target)?.focused
+      anchor.current = focusedEntry.current
+      setSelection(views.current.get(target)?.selection ?? [])
+      setQuery('')
+      setRename(undefined)
+      setHistory(historyIndex === undefined
+        ? { locations: [...history.locations.slice(0, history.index + 1), target], index: history.index + 1 }
+        : { ...history, index: historyIndex })
+    }
+    setFeedback('')
+    setAddress(undefined)
+    setPopup(undefined)
+    setPanel(undefined)
   }
+
+  function navigate(next: string, historyIndex?: number) {
+    void loadDirectory(next, target => applyNavigation(target, historyIndex))
+  }
+
+  useImperativeHandle(ref, () => ({
+    openDirectory(data) {
+      directoryRequest.current?.abort()
+      directoryRequest.current = undefined
+      navigating.current = false
+      applyNavigation(data.path, undefined, elevated)
+      applyDirectory(data)
+      setLoading(false)
+    },
+  }))
 
   function historyTarget(direction: number) {
     const index = history.index + direction
@@ -856,18 +888,28 @@ export function FileManager({ onOpenText, onOpenTerminal }: {
     return result
   }
 
-  function showPopup(source: HTMLElement, groups: MenuGroup[], kind: Popup['kind'], event?: MouseEvent) {
+  function showPopup(source: HTMLElement, groups: MenuGroup[], kind: Popup['kind'], event?: MouseEvent, contextIds?: string[]) {
     const window = source.closest<HTMLElement>('[data-app-window]')
     setPopup({
-      groups, source, kind,
+      groups, source, kind, contextIds,
       point: event && { x: event.clientX, y: event.clientY },
       layer: window?.parentElement ?? root.current!,
       zIndex: Number(window?.style.zIndex) || 0,
     })
   }
 
-  function openPopup(source: HTMLElement, commands: Command[], event?: MouseEvent) {
-    showPopup(source, fileMenuGroups(commands), 'context', event)
+  function openPopup(source: HTMLElement, ids: string[], entry?: HostFile, event?: MouseEvent) {
+    showPopup(source, fileMenuGroups(commandsFor(ids, ids.length === 1 ? entry : undefined)), 'context', event, ids)
+  }
+
+  function popupGroups(menu: Popup) {
+    if (menu.kind !== 'context' && menu.kind !== 'actions' || !path || directoryError || loading) return menu.groups
+    const ids = menu.contextIds ?? selectedIds
+    const target = ids.length === 1 ? entries.find(entry => entry.id === ids[0])?.directory ?? path : path
+    const commands = extensionCommands({
+      location: menu.kind === 'context' ? 'files.context' : 'files.more', context: { path: target },
+    })
+    return [...menu.groups, commands]
   }
 
   function openLayout(source: HTMLElement) {
@@ -902,7 +944,7 @@ export function FileManager({ onOpenText, onOpenTerminal }: {
       focusRow(entry.id)
     }
     const source = entry ? event.currentTarget.querySelector('button') ?? event.currentTarget : event.currentTarget
-    openPopup(source, commandsFor(ids, ids.length === 1 ? entry : undefined), event)
+    openPopup(source, ids, entry, event)
   }
 
   function restorePopupFocus(source: HTMLElement) {
@@ -1018,7 +1060,7 @@ export function FileManager({ onOpenText, onOpenTerminal }: {
       if (!inList) return
       event.preventDefault()
       if (entry && !selection.includes(entry.id)) setSelection([entry.id])
-      openPopup(event.target as HTMLElement, commandsFor(entry ? ids : [], ids.length === 1 ? entry : undefined))
+      openPopup(event.target as HTMLElement, entry ? ids : [], entry)
       return
     }
     const directions = layout === 'list' ? ['ArrowUp', 'ArrowDown'] : ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']
@@ -1412,7 +1454,7 @@ export function FileManager({ onOpenText, onOpenTerminal }: {
       </div>}
       {popup && <CommandMenu key={popup.kind} id={popupId} label={popupLabels[popup.kind]}
         variant={popup.kind === 'layout' ? 'choice' : undefined}
-        anchor={popup} groups={popup.groups} layer={popup.layer}
+        anchor={popup} groups={popupGroups(popup)} layer={popup.layer}
         boundary={popup.kind === 'layout' || popup.kind === 'sort' ? popup.source.closest<HTMLElement>('[data-app-window]') ?? popup.layer : popup.layer}
         zIndex={popup.zIndex}
         onClose={() => setPopup(undefined)} restoreFocus={() => restorePopupFocus(popup.source)} />}

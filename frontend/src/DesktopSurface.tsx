@@ -1,4 +1,4 @@
-import { useState, type MouseEvent, type ReactNode } from 'react'
+import { useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { ExternalLink, Image, MonitorX, Palette, PanelTop, RefreshCw, Terminal } from 'lucide-react'
 import { AppIcon, type AppIconId } from './AppIcon'
 import { CommandMenu, type MenuAnchor } from './CommandMenu'
@@ -39,6 +39,7 @@ export function DesktopSurface({
   children: ReactNode
 }) {
   const [context, setContext] = useState<(MenuAnchor & { pluginId?: string }) | null>(null)
+  const touchShortcut = useRef<string | null>(null)
 
   function openDesktopMenu(anchor: MenuAnchor) {
     onSelect(null)
@@ -93,13 +94,17 @@ export function DesktopSurface({
               type="button"
               className="shortcut"
               aria-pressed={selected === id}
+              onPointerDown={event => {
+                // Safari can report a touch-generated click as a mouse event.
+                touchShortcut.current = event.pointerType === 'touch' ? id : null
+              }}
               onClick={event => {
                 onSelect(id)
-                const nativeEvent = event.nativeEvent
-                const touch = nativeEvent instanceof PointerEvent && nativeEvent.pointerType === 'touch'
-                if (event.detail === 0 || touch && (plugin || appId === 'web-shortcut')) open()
+                if (event.detail === 0 || touchShortcut.current === id) open()
               }}
-              onDoubleClick={open}
+              onDoubleClick={() => {
+                if (touchShortcut.current !== id) open()
+              }}
               onContextMenu={plugin && (event => {
                 event.preventDefault()
                 event.stopPropagation()

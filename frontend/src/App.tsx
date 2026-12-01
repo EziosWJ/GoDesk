@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
+import { flushSync } from 'react-dom'
 import { prefersReducedMotion } from '@surdeddd/wmkit'
 import type { DesktopOptions, WindowState } from '@surdeddd/wmkit'
 import { useDesktop, useWindowManager } from '@surdeddd/wmkit/react'
@@ -6,7 +7,9 @@ import { AppWindow } from './AppWindow'
 import { apps, type AppId } from './apps.ts'
 import type { Session } from './auth'
 import { DesktopSurface, type DesktopShortcutItem } from './DesktopSurface'
-import { FileManager } from './FileManager'
+import { FileLocationDialog } from './FileLocationDialog'
+import { FileManager, type FileManagerHandle } from './FileManager'
+import { readDirectory } from './hostFiles'
 import { IconManager } from './IconManager'
 import type { DesktopNotification } from './QuickSettingsPanel'
 import { StartMenu } from './StartMenu'
@@ -15,7 +18,8 @@ import { TerminalSessions } from './TerminalSessions'
 import { TextEditorApp, type EditorOpenRequest, type EditorWindowHandle } from './TextEditorApp'
 import { Extensions } from './extensions/Extensions'
 import { ExtensionWindow } from './extensions/ExtensionWindow'
-import { extensionWebPath, localizedPluginName, type ExtensionPlugin } from './extensions/api'
+import { extensionErrorMessage, extensionsApi, extensionWebPath, localizedPluginName, type ExtensionPlugin } from './extensions/api'
+import { absolutePath, createExtensionBridge, desktopCommands, desktopMethods, DesktopRequestError, jsonObject, optionalPath, requiredString, type ActionInvocation, type ActionTarget, type ExtensionBridge } from './extensions/desktop'
 import { useExtensionCatalog } from './extensions/useExtensionCatalog'
 import { terminalApi, terminalClientId, terminalWindowId, type TerminalSession } from './terminal'
 import { useDesktopWindows, type DesktopWindow } from './useDesktopWindows'
@@ -40,6 +44,12 @@ const TerminalPage = lazy(() => import('./TerminalPage'))
 const appIds = Object.keys(apps) as AppId[]
 const shortcutPreference = 'godesk-extension-shortcuts'
 const pinnedAppsKey = 'godesk-pinned-apps'
+type DirectoryPicker = {
+  id: number
+  initialDirectory: string
+  finish: (result: { path: string } | null) => void
+}
+
 const defaultPinnedApps: AppId[] = ['files', 'editor', 'terminal', 'monitor', 'services']
 
 function readPinnedApps(): AppId[] {
@@ -105,7 +115,8 @@ export default function App({ onLogout, onSession }: {
   const [startOpen, setStartOpen] = useState(false)
   const [query, setQuery] = useState('')
   const { plugins, loadError, load: loadExtensions } = useExtensionCatalog(
-    extensionShortcuts.length > 0 || Boolean(windows.extensions) || startOpen,
+    extensionShortcuts.length > 0 || Boolean(windows.extensions || windows.files || windows.sessions) ||
+      Object.keys(windows).some(id => id.startsWith('terminal-')) || startOpen,
   )
   const webShortcuts = useWebShortcuts()
   const startButton = useRef<HTMLButtonElement>(null)
@@ -117,6 +128,14 @@ export default function App({ onLogout, onSession }: {
   const [notifications, setNotifications] = useState<DesktopNotification[]>([])
   const nextNotificationId = useRef(0)
   const editor = useRef<EditorWindowHandle>(null)
+  const files = useRef<FileManagerHandle>(null)
+  const [enqueueAction] = useState(() => {
+    let pending = Promise.resolve()
+    return (action: () => Promise<void>) => { pending = pending.then(action) }
+  })
+  const pendingFileOpens = useRef(Promise.resolve())
+  const [directoryPickers, setDirectoryPickers] = useState<DirectoryPicker[]>([])
+  const nextPickerId = useRef(0)
   const [editorRequest, setEditorRequest] = useState<EditorOpenRequest>()
   const [wallpaper, setWallpaper] = useState(getWallpaperPreference)
 
@@ -304,7 +323,8 @@ export default function App({ onLogout, onSession }: {
   function openWindow(appId: AppId, id: string = appId, title = apps[appId].name, meta?: WindowState['meta']) {
     const { windows: openWindows, viewport } = wm.getState()
     if (openWindows[id]) {
-      wm.focus(id)
+      if (openWindows[id].stage === 'minimized') wm.restore(id)
+      else wm.focus(id)
     } else {
       setClosingWindows(current => current.some(win => win.id === id) ? current.filter(win => win.id !== id) : current)
       const app = apps[appId]
@@ -334,7 +354,34 @@ export default function App({ onLogout, onSession }: {
       window.open(extensionWebPath(plugin.id), '_blank', 'noopener')
       return
     }
-    openWindow('extensions', `extension-${plugin.id}`, localizedPluginName(plugin), { extensionId: plugin.id })
+    const id = `extension-${plugin.id}`
+    const existing = wm.getState().windows[id]
+    const bridge: ExtensionBridge = existing ? existing.meta.bridge as ExtensionBridge : createExtensionBridge()
+    openWindow('extensions', id, localizedPluginName(plugin), { extensionId: plugin.id, bridge })
+    return bridge
+  }
+
+  function invokeExtensionAction(plugin: ExtensionPlugin, action: ActionInvocation) {
+    const id = `extension-${plugin.id}`
+    const openedSeq = wm.getState().windows[id]?.openedSeq
+    enqueueAction(async () => {
+      try {
+        const fresh = await extensionsApi.detail(plugin.id)
+        if (openedSeq !== undefined && wm.getState().windows[id]?.openedSeq !== openedSeq) return
+        const declaration = fresh.contributes?.desktopActions?.find(item => item.id === action.actionId)
+        if (!fresh.hasWeb || !fresh.enabled || fresh.status !== 'running' || !declaration?.locations.includes(action.location)) {
+          void loadExtensions()
+          throw new Error('扩展当前无法执行该操作。')
+        }
+        openExtension(fresh)?.enqueue(action)
+      } catch (error) {
+        notify(extensionErrorMessage(error, '无法打开扩展'))
+      }
+    })
+  }
+
+  function extensionCommands(target: ActionTarget) {
+    return desktopCommands(plugins, invokeExtensionAction)(target)
   }
 
   function setExtensionShortcut(id: string, pinned: boolean) {
@@ -372,6 +419,70 @@ export default function App({ onLogout, onSession }: {
     openSession(await terminalApi.create({ cwd }))
   }
 
+  async function pickDirectory(initialDirectory: string | undefined, signal: AbortSignal) {
+    const directory = await readDirectory(initialDirectory, signal)
+    signal.throwIfAborted()
+    return new Promise<{ path: string } | null>(resolve => {
+      const id = ++nextPickerId.current
+      const cancel = () => finish(null)
+      function finish(result: { path: string } | null) {
+        signal.removeEventListener('abort', cancel)
+        setDirectoryPickers(current => current.filter(picker => picker.id !== id))
+        resolve(result)
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      setDirectoryPickers(current => [...current, { id, initialDirectory: directory.path, finish }])
+    })
+  }
+
+  async function requestDesktop(method: string, params: unknown, signal: AbortSignal) {
+    if (!desktopMethods.some(value => value === method)) {
+      throw new DesktopRequestError('unsupported_method', '桌面接口不支持该方法')
+    }
+    if (!jsonObject(params)) throw new DesktopRequestError('invalid_params', 'params 必须是对象')
+
+    switch (method) {
+      case 'files.openDirectory': {
+        const path = absolutePath(params.path, 'path')
+        const navigation = pendingFileOpens.current.then(async () => {
+          const directory = await readDirectory(path, signal)
+          signal.throwIfAborted()
+          flushSync(() => openWindow('files'))
+          const manager = files.current
+          if (!manager) throw new DesktopRequestError('directory_unavailable', '文件管理器无法打开')
+          manager.openDirectory(directory)
+          return { path: directory.path }
+        })
+        pendingFileOpens.current = navigation.then(() => undefined, () => undefined)
+        return navigation
+      }
+      case 'files.pickDirectory':
+        return pickDirectory(optionalPath(params.initialDirectory, 'initialDirectory'), signal)
+      case 'terminal.openSession': {
+        const session = await terminalApi.get(requiredString(params.sessionId, 'sessionId'), signal)
+        signal.throwIfAborted()
+        openSession(session)
+        return { sessionId: session.id }
+      }
+      case 'terminal.openShell': {
+        const session = await terminalApi.create({ cwd: optionalPath(params.cwd, 'cwd') })
+        openSession(session)
+        return { sessionId: session.id }
+      }
+      case 'terminal.run': {
+        const program = requiredString(params.program, 'program')
+        const { args } = params
+        if (args !== undefined && (!Array.isArray(args) ||
+          Array.from(args).some(arg => typeof arg !== 'string' || arg.includes('\0')))) {
+          throw new DesktopRequestError('invalid_params', 'args 必须是字符串数组')
+        }
+        const session = await terminalApi.run({ cwd: optionalPath(params.cwd, 'cwd'), program, args })
+        openSession(session)
+        return { sessionId: session.id }
+      }
+    }
+  }
+
   function openTextFile(path: string, elevated: boolean, readOnly: boolean) {
     setEditorRequest({ path, elevated, readOnly })
     openApp('editor')
@@ -383,13 +494,14 @@ export default function App({ onLogout, onSession }: {
   }
 
   function renderApp(id: AppId, win: DesktopWindow, closing: boolean) {
-    if (id === 'files') return <FileManager onOpenText={openTextFile} onOpenTerminal={openTerminalAt} />
+    if (id === 'files') return <FileManager ref={closing ? undefined : files} onOpenText={openTextFile}
+      onOpenTerminal={openTerminalAt} extensionCommands={extensionCommands} />
     if (id === 'editor') return (
       <TextEditorApp ref={closing ? null : editor}
         openRequest={editorRequest} onClose={closeEditor} />
     )
     if (id === 'sessions') return (
-      <TerminalSessions active={!closing && win.stage !== 'minimized'} windows={windows}
+      <TerminalSessions active={!closing && win.stage !== 'minimized'} windows={windows} extensionCommands={extensionCommands}
         onOpen={openSession}
         onRename={session => wm.update(terminalWindowId(session.id), { title: session.name })} />
     )
@@ -397,7 +509,7 @@ export default function App({ onLogout, onSession }: {
       <Suspense fallback={<p className="app-body" role="status">正在打开终端…</p>}>
         <TerminalPage session={win.meta.session as TerminalSession} clientId={win.meta.clientId as string}
           controlRequest={Number(win.meta.controlRequest)}
-          active={!closing && focusedId === win.id && win.stage !== 'minimized'} closing={closing} />
+          extensionCommands={extensionCommands} active={!closing && focusedId === win.id && win.stage !== 'minimized'} closing={closing} />
       </Suspense>
     )
     if (id === 'monitor') return (
@@ -412,7 +524,8 @@ export default function App({ onLogout, onSession }: {
       const extensionId = win.meta.extensionId
       if (typeof extensionId === 'string') {
         // Unmounting the iframe on close ends only this window's subscription.
-        return closing ? null : <ExtensionWindow plugin={{ id: extensionId, name: win.title }} />
+        return closing ? null : <ExtensionWindow plugin={{ id: extensionId, name: win.title }}
+          bridge={win.meta.bridge as ExtensionBridge} request={requestDesktop} />
       }
       return <Extensions plugins={plugins} loadError={loadError} load={loadExtensions}
         shortcuts={extensionShortcuts} onSetShortcut={setExtensionShortcut} onOpen={openExtension} />
@@ -528,6 +641,12 @@ export default function App({ onLogout, onSession }: {
         notifications={notifications} onReadNotifications={readNotifications}
         onDismissNotification={id => setNotifications(current => current.filter(item => item.id !== id))}
         onClearNotifications={() => setNotifications([])} />
+
+      {directoryPickers[0] && <FileLocationDialog key={directoryPickers[0].id} mode="folder"
+        title="选择文件夹" actionLabel="选择" initialDirectory={directoryPickers[0].initialDirectory}
+        canSelect={() => true}
+        onSelect={path => directoryPickers[0].finish({ path })}
+        onCancel={() => directoryPickers[0].finish(null)} />}
 
       <dialog ref={logoutDialog} className="service-dialog" aria-labelledby="logout-dialog-title"
         aria-describedby="logout-dialog-message" onClose={() => {

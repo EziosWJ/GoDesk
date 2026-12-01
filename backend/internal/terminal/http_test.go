@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -242,5 +243,83 @@ func TestCreateSessionCwdPermissionDenied(t *testing.T) {
 	}
 	if failure.Code != "cwd_permission_denied" {
 		t.Fatalf("code = %q", failure.Code)
+	}
+}
+
+func TestRunSessionExecutesArgumentsAndAcceptsUTF8(t *testing.T) {
+	manager := newHTTPManager(t)
+	mux := sessionMux(manager)
+	dir := t.TempDir()
+	const argument = "a b; $HOME"
+	body, err := json.Marshal(map[string]any{
+		"cwd":     dir,
+		"program": "sh",
+		"args":    []string{"-c", `stty -echo; printf '<%s>\n' "$1"; read -r line; printf '[%s]\n' "$line"; read -r stop`, "fixture", argument},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, suffix, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, "/api/v1/terminal/sessions/"+suffix, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		return response
+	}
+	started := call(http.MethodPost, "run", string(body))
+	var summary Summary
+	if started.Code != http.StatusCreated || json.Unmarshal(started.Body.Bytes(), &summary) != nil || summary.ID == "" {
+		t.Fatalf("run: %d %s", started.Code, started.Body)
+	}
+	session := manager.session(summary.ID)
+	if got := session.cmd.Dir; got != dir {
+		t.Fatalf("cwd = %q, want %q", got, dir)
+	}
+	first, initial, reason := session.attach("first", false)
+	if reason != 0 || !initial.Controller {
+		t.Fatalf("attach: %d %+v", reason, initial)
+	}
+	if !strings.Contains(initial.Output, "<"+argument+">") {
+		readUntil(t, first, "<"+argument+">")
+	}
+	if err := session.input(t.Context(), first, []byte("中文输入\r")); err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, first, "[中文输入]")
+	session.detach(first)
+	if response := call(http.MethodGet, summary.ID, ""); response.Code != http.StatusOK {
+		t.Fatalf("detached session: %d %s", response.Code, response.Body)
+	}
+	second, resumed, reason := session.attach("second", false)
+	if reason != 0 || !resumed.Controller || !strings.Contains(resumed.Output, "[中文输入]") {
+		t.Fatalf("reattach: %d %+v", reason, resumed)
+	}
+	if err := session.input(t.Context(), second, []byte("quit\r")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-second.done:
+		if second.reason != closeEnded {
+			t.Fatalf("close reason = %d, want %d", second.reason, closeEnded)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("CLI exit did not close the terminal session")
+	}
+	if response := call(http.MethodGet, summary.ID, ""); response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "session_not_found") {
+		t.Fatalf("ended session: %d %s", response.Code, response.Body)
+	}
+	for _, test := range []struct {
+		body   string
+		status int
+		code   string
+	}{
+		{`{"program":"relative/path"}`, http.StatusBadRequest, "invalid_program"},
+		{`{"program":"/godesk-test-program-does-not-exist"}`, http.StatusUnprocessableEntity, "program_start_failed"},
+		{`{"program":"sh","cwd":"relative"}`, http.StatusBadRequest, "invalid_cwd"},
+	} {
+		response := call(http.MethodPost, "run", test.body)
+		if response.Code != test.status || !strings.Contains(response.Body.String(), test.code) {
+			t.Errorf("run %s: %d %s", test.body, response.Code, response.Body)
+		}
 	}
 }

@@ -1,3 +1,5 @@
+import type { DesktopAction } from './desktop'
+
 export type ExtensionStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'failed'
 
 export type ExtensionConfigField = {
@@ -30,6 +32,7 @@ export type ExtensionPlugin = {
     description?: string
     config?: Record<string, { label?: string; description?: string }>
   }>
+  contributes?: { desktopActions?: DesktopAction[] }
   version: string
   enabled: boolean
   status: ExtensionStatus
@@ -147,6 +150,9 @@ export const extensionsApi = {
   async list(signal?: AbortSignal): Promise<ExtensionPlugin[]> {
     const payload = await json<{ plugins: ExtensionPlugin[] }>(base, { signal })
     return payload.plugins ?? []
+  },
+  detail(id: string, signal?: AbortSignal): Promise<ExtensionPlugin> {
+    return json<ExtensionPlugin>(pluginPath(id), { signal })
   },
   install(file: File): Promise<ExtensionPlugin> {
     return json<ExtensionPlugin>(base, {

@@ -119,19 +119,25 @@ func (m *Manager) session(id string) *session {
 }
 
 func (m *Manager) start(settings Settings, dir string) (Summary, error) {
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+	summary, err := m.startCommand(settings, dir, exec.Command(shell, "-i"))
+	if dir != "" && errors.Is(err, os.ErrPermission) {
+		return Summary{}, errCwdPermission
+	}
+	return summary, err
+}
+
+func (m *Manager) startCommand(settings Settings, dir string, cmd *exec.Cmd) (Summary, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return Summary{}, errShuttingDown
 	}
 
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		shell = "/bin/sh"
-	}
-	cmd := exec.Command(shell, "-i")
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	explicitCwd := dir != ""
 	if dir == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			if info, err := os.Stat(home); err == nil && info.IsDir() {
@@ -145,14 +151,6 @@ func (m *Manager) start(settings Settings, dir string) (Summary, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	master, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: initialCols, Rows: initialRows})
 	if err != nil {
-		// chdir failures surface as permission errors from the child; report
-		// them like sessionDir so the caller sees a stable 403 contract. Only
-		// an explicitly requested cwd can be the cause: a default-home session
-		// keeps the raw error so an unrelated shell or PTY permission failure
-		// is not mislabeled as cwd_permission_denied.
-		if explicitCwd && errors.Is(err, os.ErrPermission) {
-			return Summary{}, errCwdPermission
-		}
 		return Summary{}, err
 	}
 	file, control, err := pollablePTY(master)

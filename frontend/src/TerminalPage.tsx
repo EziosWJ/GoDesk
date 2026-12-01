@@ -1,3 +1,5 @@
+import { TerminalDesktopMenu } from './extensions/TerminalDesktopMenu'
+import type { DesktopCommands } from './extensions/desktop'
 import { useEffect, useEffectEvent, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search'
@@ -165,12 +167,13 @@ function TerminalSudoSetup() {
   )
 }
 
-export default function TerminalPage({ session, clientId, controlRequest, active, closing }: {
+export default function TerminalPage({ session, clientId, controlRequest, active, closing, extensionCommands }: {
   session: TerminalSession
   clientId: string
   controlRequest: number
   active: boolean
   closing: boolean
+  extensionCommands: DesktopCommands
 }) {
   const fontSize = useSyncExternalStore(subscribeTerminalFontSize, getTerminalFontSize)
   const host = useRef<HTMLDivElement>(null)
@@ -710,6 +713,9 @@ export default function TerminalPage({ session, clientId, controlRequest, active
           </div>
           {size && <span className="terminal-status-size" aria-label={`${size.cols} 列，${size.rows} 行`}>{size.cols} × {size.rows}</span>}
           {status === 'controller' && !closing && <TerminalSudoSetup />}
+          {!closing && status !== 'ended' && <TerminalDesktopMenu commands={extensionCommands({
+            location: 'terminal.menu', context: { sessionId: session.id },
+          })} />}
         </div>
       </footer>
     </section>

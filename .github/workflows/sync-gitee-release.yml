@@ -90,6 +90,30 @@ jobs:
                   raise SystemExit(f'Gitee {method} {path} failed: HTTP {response.status_code}: {response.text.replace(token, "***")[:2000]}')
               return response.json() if response.content else None
 
+          def upload(path, asset, attempt):
+              response_file = root / 'gitee-upload-response.json'
+              response_file.unlink(missing_ok=True)
+              cmd = ['curl', '--http1.1', '--ipv4', '--silent', '--show-error',
+                     '--connect-timeout', '30', '--max-time', '600',
+                     '--output', str(response_file), '--write-out',
+                     '%{http_code} %{size_upload} %{speed_upload}',
+                     '--header', 'Expect:', '--form-string', 'access_token=' + token,
+                     '--form', f'file=@{asset};type=application/octet-stream']
+              # Alternate between normal speed and a throttled connection.
+              if attempt >= 2:
+                  cmd += ['--limit-rate', '512k']
+              result = subprocess.run(cmd + [base + path], capture_output=True, text=True)
+              metrics = result.stdout.strip()
+              print(f'curl exit={result.returncode}, HTTP/bytes/speed={metrics}', flush=True)
+              if result.returncode:
+                  raise RetryableError(result.stderr.replace(token, "***").strip()[:1000] or f'curl exit {result.returncode}')
+              status = int(metrics.split()[0])
+              if status in (408, 429) or status >= 500:
+                  raise RetryableError(f'HTTP {status}')
+              if not 200 <= status < 300:
+                  body = response_file.read_text(errors='replace') if response_file.exists() else ''
+                  raise SystemExit(f'Gitee upload HTTP {status}: {body.replace(token, "***")[:2000]}')
+
           assets = sorted((root / 'gitee-assets').iterdir())
           for asset in assets:
               if asset.stat().st_size > 100 * 1024 * 1024:
@@ -124,7 +148,7 @@ jobs:
               for old in api('GET', path):
                   if old['name'] == asset.name:
                       api('DELETE', f"{path}/{old['id']}")
-              for attempt in range(1, 6):
+              for attempt in range(1, 4):
                   try:
                       if attempt > 1:
                           # A timed-out POST may have succeeded server-side.
@@ -134,15 +158,14 @@ jobs:
                               break
                           for old in found:
                               api('DELETE', f"{path}/{old['id']}")
-                      with asset.open('rb') as file:
-                          api('POST', path, files={'file': (asset.name, file)}, retryable=True)
+                      upload(path, asset, attempt)
                       print(f'Uploaded {asset.name}', flush=True)
                       break
                   except RetryableError as exc:
-                      print(f'{asset.name}: attempt {attempt}/5: {exc}', flush=True)
+                      print(f'{asset.name}: attempt {attempt}/3: {exc}', flush=True)
                       session.close()
                       session = requests.Session()
-                      if attempt == 5:
+                      if attempt == 3:
                           raise SystemExit(f'Upload failed after retries: {asset.name}') from None
                       time.sleep(min(10 * 2 ** (attempt - 1), 60))
           print(f'Gitee release synced: {tag}')

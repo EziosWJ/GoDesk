@@ -1,0 +1,119 @@
+name: Sync Gitee Release
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'GitHub Release tag to sync'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitee-release-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      GITEE_OWNER: ${{ vars.GITEE_OWNER || secrets.GITEE_OWNER }}
+      GITEE_REPO: ${{ vars.GITEE_REPO || secrets.GITEE_REPO }}
+      TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+      SOURCE_EVENT: ${{ github.event.workflow_run.event }}
+    steps:
+      - name: Resolve source release
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run && "$SOURCE_EVENT" != push ]]; then
+            echo "For manually built releases, run this workflow manually with the desired tag."
+            echo "SKIP_SYNC=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          : "${TAG:?Missing release tag}"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,name,body,isPrerelease,isDraft > "$RUNNER_TEMP/release.json"
+          mkdir -p "$RUNNER_TEMP/gitee-assets"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/gitee-assets"
+
+      - name: Sync metadata and attachments
+        if: env.SKIP_SYNC != 'true'
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, subprocess, time
+          import requests
+          from urllib.parse import quote
+
+          owner, repo, token = (os.environ[k] for k in ('GITEE_OWNER', 'GITEE_REPO', 'GITEE_TOKEN'))
+          if not all((owner, repo, token)):
+              raise SystemExit('Configure GITEE_TOKEN, GITEE_OWNER and GITEE_REPO first.')
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          release = json.loads((root / 'release.json').read_text())
+          if release['isDraft']:
+              raise SystemExit('Draft releases are not synced.')
+          tag = release['tagName']
+          base = f'https://gitee.com/api/v5/repos/{quote(owner, safe="")}/{quote(repo, safe="")}'
+          session = requests.Session()
+
+          def api(method, path, *, data=None, files=None, missing=False):
+              kwargs = {'timeout': (15, 180)}
+              if method in ('GET', 'DELETE'):
+                  kwargs['params'] = {'access_token': token}
+              else:
+                  kwargs['data'] = {'access_token': token, **(data or {})}
+                  if files:
+                      kwargs['files'] = files
+              try:
+                  response = session.request(method, base + path, **kwargs)
+              except requests.RequestException:
+                  raise SystemExit(f'Gitee {method} request failed') from None
+              if missing and response.status_code == 404:
+                  return None
+              if not response.ok:
+                  raise SystemExit(f'Gitee {method} failed: HTTP {response.status_code}')
+              return response.json() if response.content else None
+
+          assets = sorted((root / 'gitee-assets').iterdir())
+          for asset in assets:
+              if asset.stat().st_size > 100 * 1024 * 1024:
+                  raise SystemExit(f'Asset exceeds 100 MiB: {asset.name}')
+          # Wait for the mirror to contain the tag; do not create a tag on a wrong commit.
+          for attempt in range(30):
+              result = subprocess.run(['git', 'ls-remote', '--exit-code', '--tags',
+                  f'https://gitee.com/{owner}/{repo}.git', f'refs/tags/{tag}'],
+                  capture_output=True, text=True, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'}, timeout=30)
+              if result.returncode == 0:
+                  break
+              print(f'Waiting for Gitee tag ({attempt+1}/30)', flush=True)
+              time.sleep(20)
+          else:
+              raise SystemExit('Gitee mirror tag unavailable; retry after mirror synchronization.')
+
+          payload = {'tag_name': tag, 'name': release['name'] or tag,
+                     'body': release['body'] or tag,
+                     'prerelease': str(release['isPrerelease']).lower()}
+          existing = api('GET', '/releases/tags/' + quote(tag, safe=''), missing=True)
+          if existing:
+              rid = existing['id']
+              api('PATCH', f'/releases/{rid}', data=payload)
+          else:
+              rid = api('POST', '/releases', data=payload)['id']
+          path = f'/releases/{rid}/attach_files'
+          current = api('GET', path)
+          for asset in assets:
+              for old in current:
+                  if old['name'] == asset.name:
+                      api('DELETE', f"{path}/{old['id']}")
+              with asset.open('rb') as file:
+                  api('POST', path, files={'file': (asset.name, file)})
+              print(f'Uploaded {asset.name}', flush=True)
+          print(f'Gitee release synced: {tag}')
+          PY

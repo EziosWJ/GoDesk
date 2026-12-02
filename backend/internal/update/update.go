@@ -28,7 +28,17 @@ const (
 )
 
 // Run updates the installation used to invoke this command.
-func Run(ctx context.Context, stdout io.Writer) error {
+func Run(ctx context.Context, stdout io.Writer, source string, force bool) error {
+	var endpoint string
+	switch source {
+	case "github":
+		endpoint = githubLatestReleaseURL
+	case "gitee":
+		endpoint = giteeLatestReleaseURL
+	default:
+		return fmt.Errorf("未知下载源 %q，可用值为 github 和 gitee", source)
+	}
+
 	fmt.Fprintf(stdout, "当前版本：%s\n", buildinfo.Format())
 	version := strings.TrimSpace(buildinfo.Version)
 	if !semver.IsValid(version) {
@@ -45,27 +55,37 @@ func Run(ctx context.Context, stdout io.Writer) error {
 	if err := checkInstallation(path, current); err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 2 * time.Minute}
-	r, err := latest(ctx, client)
-	if err != nil {
-		return fmt.Errorf("查询 GoDesk 最新发布: %w", err)
+	dir := filepath.Dir(path)
+	if err := unix.Faccessat(unix.AT_FDCWD, dir, unix.W_OK|unix.X_OK, unix.AT_EACCESS); err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return fmt.Errorf("没有权限写入安装目录 %q，请用 sudo 重新执行升级命令，或使用有写权限的账号: %w", dir, err)
+		}
+		return fmt.Errorf("检查安装目录 %q 的写权限: %w", dir, err)
 	}
-	fmt.Fprintf(stdout, "目标版本：%s\n", r.Tag)
-	if semver.Compare(r.Tag, version) <= 0 {
+	client := &http.Client{Timeout: 2 * time.Minute}
+	fmt.Fprintf(stdout, "查询 %s 最新发布…\n", source)
+	r, err := latest(ctx, client, endpoint)
+	if err != nil {
+		return fmt.Errorf("查询 %s 最新发布: %w", source, err)
+	}
+	fmt.Fprintf(stdout, "目标版本：%s（%s）\n", r.Tag, source)
+	comparison := semver.Compare(r.Tag, version)
+	if comparison < 0 || (comparison == 0 && !force) {
 		fmt.Fprintln(stdout, "无需更新")
 		return nil
 	}
 
-	stage, err := os.MkdirTemp(filepath.Dir(path), ".godesk-update-")
+	stage, err := os.MkdirTemp(dir, ".godesk-update-")
 	if err != nil {
 		return fmt.Errorf("创建升级暂存目录: %w", err)
 	}
 	defer os.RemoveAll(stage)
 	candidate := filepath.Join(stage, "godesk")
-	build, err := r.prepare(ctx, client, filepath.Join(stage, "release.tar.gz"), candidate)
+	build, err := r.prepare(ctx, client, stdout, filepath.Join(stage, "release.tar.gz"), candidate)
 	if err != nil {
-		return err
+		return fmt.Errorf("准备 %s 发布 %s: %w", source, r.Tag, err)
 	}
+	fmt.Fprintf(stdout, "目标构建：%s\n", build)
 
 	lock, err := lockInstallation(ctx, path, true)
 	if err != nil {
@@ -82,6 +102,9 @@ func Run(ctx context.Context, stdout io.Writer) error {
 
 	var conn *net.UnixConn
 	if pid != 0 {
+		if err := checkUpdateProtocol(ctx, candidate); err != nil {
+			return fmt.Errorf("%w；现有二进制和运行实例已保留", err)
+		}
 		conn, err = prepareRestart(ctx, path, pid)
 		if err != nil {
 			return fmt.Errorf("实例 PID %d 未确认重启请求: %w", pid, err)
@@ -99,6 +122,7 @@ func Run(ctx context.Context, stdout io.Writer) error {
 	}
 
 	if conn != nil {
+		fmt.Fprintf(stdout, "等待实例 PID %d 重启并确认健康状态…\n", pid)
 		if err := finishRestart(conn, pid, build); err != nil {
 			return fmt.Errorf("已替换为 %s，但无法确认重启成功，旧二进制保存在 %s: %w", r.Tag, backup, err)
 		}

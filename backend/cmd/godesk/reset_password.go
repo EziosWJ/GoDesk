@@ -13,8 +13,9 @@ import (
 	"golang.org/x/term"
 )
 
-func resetPassword(ctx context.Context, args []string) error {
+func resetPassword(ctx context.Context, args []string, help func()) error {
 	flags := flag.NewFlagSet("godesk reset-password", flag.ContinueOnError)
+	flags.Usage = help
 	dataDir := flags.String("data-dir", "./data", "directory for persistent goDesk data")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

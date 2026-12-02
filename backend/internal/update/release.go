@@ -21,7 +21,15 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-const latestReleaseURL = "https://api.github.com/repos/EziosWJ/GoDesk/releases/latest"
+const (
+	githubLatestReleaseURL = "https://api.github.com/repos/EziosWJ/GoDesk/releases/latest"
+	giteeLatestReleaseURL  = "https://gitee.com/api/v5/repos/ezios/GoDesk/releases/latest"
+
+	// ProtocolFlag is queried alongside --version so older builds exit before
+	// starting the service. ProtocolVersion identifies the restart handshake.
+	ProtocolFlag    = "--update-protocol"
+	ProtocolVersion = "1"
+)
 
 type release struct {
 	Tag        string `json:"tag_name"`
@@ -33,14 +41,14 @@ type release struct {
 	} `json:"assets"`
 }
 
-func latest(ctx context.Context, client *http.Client) (release, error) {
+func latest(ctx context.Context, client *http.Client, endpoint string) (release, error) {
 	var r release
-	body, err := get(ctx, client, latestReleaseURL)
+	resp, err := get(ctx, client, endpoint)
 	if err != nil {
 		return r, err
 	}
-	defer body.Close()
-	if err := json.NewDecoder(body).Decode(&r); err != nil {
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
 		return r, err
 	}
 	if r.Draft || r.Prerelease || !semver.IsValid(r.Tag) || semver.Prerelease(r.Tag) != "" {
@@ -69,7 +77,7 @@ func (r release) asset(name string) (string, error) {
 	return "", fmt.Errorf("发布 %s 缺少 %s", r.Tag, name)
 }
 
-func (r release) prepare(ctx context.Context, client *http.Client, archive, candidate string) (string, error) {
+func (r release) prepare(ctx context.Context, client *http.Client, stdout io.Writer, archive, candidate string) (string, error) {
 	name, err := archiveName(r.Tag, runtime.GOARCH)
 	if err != nil {
 		return "", err
@@ -83,16 +91,18 @@ func (r release) prepare(ctx context.Context, client *http.Client, archive, cand
 		return "", err
 	}
 
+	fmt.Fprintln(stdout, "下载校验清单 SHA256SUMS…")
 	sums, err := get(ctx, client, sumsURL)
 	if err != nil {
 		return "", fmt.Errorf("下载 SHA256SUMS: %w", err)
 	}
-	want, err := checksum(sums, name)
-	sums.Close()
+	want, err := checksum(sums.Body, name)
+	sums.Body.Close()
 	if err != nil {
 		return "", err
 	}
-	if err := fetchArchive(ctx, client, archiveURL, archive, want); err != nil {
+	fmt.Fprintf(stdout, "下载发布包：%s\n", name)
+	if err := fetchArchive(ctx, client, stdout, archiveURL, archive, want); err != nil {
 		return "", fmt.Errorf("下载或校验 %s: %w", name, err)
 	}
 	if err := extract(archive, candidate); err != nil {
@@ -119,7 +129,20 @@ func matchesTag(build, tag string) bool {
 	return prefix && suffix && found && commit != "" && err == nil
 }
 
-func get(ctx context.Context, client *http.Client, endpoint string) (io.ReadCloser, error) {
+func checkUpdateProtocol(ctx context.Context, candidate string) error {
+	ctx, cancel := context.WithTimeout(ctx, prepareTimeout)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, candidate, "--version", ProtocolFlag).Output()
+	if err != nil {
+		return fmt.Errorf("候选版本不支持原地重启协议 %s: %w", ProtocolVersion, err)
+	}
+	if version := strings.TrimSpace(string(output)); version != ProtocolVersion {
+		return fmt.Errorf("候选版本不支持原地重启协议 %s（返回 %q）", ProtocolVersion, version)
+	}
+	return nil
+}
+
+func get(ctx context.Context, client *http.Client, endpoint string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -132,7 +155,7 @@ func get(ctx context.Context, client *http.Client, endpoint string) (io.ReadClos
 		resp.Body.Close()
 		return nil, fmt.Errorf("GET %s: %s", req.URL, resp.Status)
 	}
-	return resp.Body, nil
+	return resp, nil
 }
 
 func checksum(r io.Reader, name string) (string, error) {
@@ -158,18 +181,28 @@ func checksum(r io.Reader, name string) (string, error) {
 	return digest, nil
 }
 
-func fetchArchive(ctx context.Context, client *http.Client, endpoint, path, want string) error {
-	body, err := get(ctx, client, endpoint)
+func fetchArchive(ctx context.Context, client *http.Client, stdout io.Writer, endpoint, path, want string) (err error) {
+	var progress downloadProgress
+	stop := progress.start(stdout)
+	defer func() {
+		stop()
+		if err == nil {
+			fmt.Fprintf(stdout, "下载完成：%.2f MiB，SHA-256 校验通过\n", float64(progress.received.Load())/bytesPerMiB)
+		}
+	}()
+
+	resp, err := get(ctx, client, endpoint)
 	if err != nil {
 		return err
 	}
-	defer body.Close()
+	defer resp.Body.Close()
+	progress.total.Store(resp.ContentLength)
 	file, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	digest := sha256.New()
-	_, err = io.Copy(io.MultiWriter(file, digest), body)
+	_, err = io.Copy(io.MultiWriter(file, digest, &progress), resp.Body)
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}

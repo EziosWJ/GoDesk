@@ -316,13 +316,13 @@ func checkHealth(ctx context.Context, addr net.Addr) error {
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
 	endpoint := url.URL{Scheme: "http", Host: tcp.String(), Path: "/healthz"}
-	body, err := get(ctx, &http.Client{Transport: transport}, endpoint.String())
+	resp, err := get(ctx, &http.Client{Transport: transport}, endpoint.String())
 	if err != nil {
 		return fmt.Errorf("检查新版 GoDesk 主数据库健康状态: %w", err)
 	}
-	defer body.Close()
+	defer resp.Body.Close()
 	var status struct{ Status string }
-	if err := json.NewDecoder(body).Decode(&status); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
 		return fmt.Errorf("读取新版 GoDesk 健康状态: %w", err)
 	}
 	if status.Status != "ok" {

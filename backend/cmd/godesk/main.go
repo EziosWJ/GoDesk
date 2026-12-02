@@ -45,21 +45,63 @@ func main() {
 }
 
 func command(ctx context.Context, args []string, stdout io.Writer) error {
+	startupFlags := flag.NewFlagSet("godesk", flag.ContinueOnError)
+	startupFlags.SetOutput(stdout)
+	listen := startupFlags.String("listen", "0.0.0.0:5000", "HTTP listen address")
+	dataDir := startupFlags.String("data-dir", "./data", "directory for persistent goDesk data")
+	setupSudo := startupFlags.Bool("setup-sudo", false, "install the GoDesk sudoers rule")
+	checkSudo := startupFlags.Bool("check-sudo", false, "check passwordless sudo and the GoDesk rule")
+	removeSudo := startupFlags.Bool("remove-sudo", false, "remove the GoDesk sudoers rule")
+	serviceBackend := startupFlags.String("service-backend", "auto", "service backend: auto, systemd, or none")
+
+	updateFlags := flag.NewFlagSet("godesk update", flag.ContinueOnError)
+	updateFlags.SetOutput(stdout)
+	source := updateFlags.String("source", "github", "下载源：github 或 gitee")
+	force := updateFlags.Bool("force", false, "允许重新安装同版本")
+
+	help := func() {
+		fmt.Fprint(stdout, `Usage:
+  godesk [startup options]                  Start the web desktop
+  godesk update [--source=github|gitee] [--force]
+                                            Check for updates and install a release
+  godesk reset-password [-data-dir DIR]      Reset the operator password
+  godesk --version                          Print the build version
+  godesk --help                             Show this help
+
+Startup options:
+`)
+		startupFlags.PrintDefaults()
+		fmt.Fprint(stdout, "\nUpdate options:\n")
+		updateFlags.PrintDefaults()
+	}
+	startupFlags.Usage = help
+	updateFlags.Usage = help
+
 	if len(args) > 0 {
 		switch args[0] {
 		case "--version", "-version":
+			if len(args) == 2 && args[1] == update.ProtocolFlag {
+				fmt.Fprintln(stdout, update.ProtocolVersion)
+				return nil
+			}
 			if len(args) != 1 {
 				return fmt.Errorf("%s 不接受额外参数", args[0])
 			}
 			fmt.Fprintf(stdout, "godesk %s\n", buildinfo.Format())
 			return nil
 		case "update":
-			if len(args) != 1 {
-				return errors.New("update 不接受额外参数")
+			if err := updateFlags.Parse(args[1:]); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return nil
+				}
+				return err
 			}
-			return update.Run(ctx, stdout)
+			if updateFlags.NArg() != 0 {
+				return fmt.Errorf("update 不接受位置参数 %q", updateFlags.Arg(0))
+			}
+			return update.Run(ctx, stdout, *source, *force)
 		case "reset-password":
-			return resetPassword(ctx, args[1:])
+			return resetPassword(ctx, args[1:], help)
 		case "--setup-sudo", "--check-sudo", "--remove-sudo", "--file-operation", "--port-operation", "--process-operation":
 			if len(args) != 1 {
 				return fmt.Errorf("%s 不接受额外参数", args[0])
@@ -80,13 +122,12 @@ func command(ctx context.Context, args []string, stdout io.Writer) error {
 			}
 		}
 	}
-	listen := flag.String("listen", "0.0.0.0:5000", "HTTP listen address")
-	dataDir := flag.String("data-dir", "./data", "directory for persistent goDesk data")
-	setupSudo := flag.Bool("setup-sudo", false, "install the GoDesk sudoers rule")
-	checkSudo := flag.Bool("check-sudo", false, "check passwordless sudo and the GoDesk rule")
-	removeSudo := flag.Bool("remove-sudo", false, "remove the GoDesk sudoers rule")
-	serviceBackend := flag.String("service-backend", "auto", "service backend: auto, systemd, or none")
-	_ = flag.CommandLine.Parse(args)
+	if err := startupFlags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
 	if *setupSudo || *checkSudo || *removeSudo {
 		return errors.New("sudo commands must be run on their own")
 	}

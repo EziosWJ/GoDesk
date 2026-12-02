@@ -52,9 +52,14 @@ Run the command from a separate host shell, using the original installation path
 ./godesk update
 ```
 
-GoDesk checks the official GitHub Releases and verifies the download when a newer stable version is available. A single running instance at that installation restarts in place with the same PID and data directory. Terminal sessions end during the restart. Enabled plugins resume asynchronously. If the service is stopped, the command only replaces the executable. If multiple instances are running from the installation, stop the extra instances and retry.
+For a root-owned installation directory, run the command with `sudo`. A running GoDesk instance restarts under its existing service account.
+The download reports progress or the amount received, and shows how long it has been waiting if no new data arrives.
 
-The previous executable is saved beside the installation as `godesk.previous`. If the new release fails to start, stop the instance and restore that executable after confirming the old version can read the data. Users running `v0.1` must first manually install a release that supports `update`. See [updates and manual recovery](docs/godesk-update-design.md).
+GoDesk checks GitHub Releases by default and verifies the download when a newer stable version is available. Use `./godesk update --source=gitee` to check and download from the [Gitee mirror](https://gitee.com/ezios/GoDesk/releases). Use `--force` to reinstall the selected source's release when its version matches the installed version. Older versions are skipped. For example, `./godesk update --source=gitee --force` can install a refreshed build published under the same tag.
+
+A single running instance at that installation restarts in place with the same PID and data directory. Terminal sessions end during the restart. Enabled plugins resume asynchronously. If the service is stopped, the command only replaces the executable. If multiple instances are running from the installation, stop the extra instances and retry.
+
+The previous executable is saved beside the installation as `godesk.previous`. If the new release fails to start, stop the instance and restore that executable after confirming the old version can read the data. Installations that lack the `update` command require a manual replacement first. See [updates and manual recovery](docs/godesk-update-design.md).
 
 ### Host permissions
 

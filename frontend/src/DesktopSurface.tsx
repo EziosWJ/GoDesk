@@ -116,7 +116,7 @@ export function DesktopSurface({
                 openShortcutMenu({ source: event.currentTarget }, plugin.id)
               })}
             >
-              <AppIcon id={appId} size={42} />
+              <AppIcon id={appId} src={plugin?.iconPath} size={42} />
               <span className="shortcut-label">{name}</span>
             </button>
           ))}

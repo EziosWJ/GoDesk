@@ -68,7 +68,7 @@
   flex: none;
   place-items: center;
 }
-.taskbar-app-icon img { width: 100%; height: 100%; }
+.taskbar-app-icon img { width: 100%; height: 100%; object-fit: contain; }
 .taskbar-running .taskbar-app-icon { translate: 0 -2px; }
 .taskbar-running::after {
   content: '';

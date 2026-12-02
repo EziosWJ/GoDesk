@@ -103,9 +103,6 @@ export default function App({ onLogout, onSession }: {
   const { ref, binder } = useDesktop(wm, workAreaOptions)
   const { windows, focusedId } = useDesktopWindows(wm)
   const hostHealth = useHostHealth()
-  const running = Object.values(windows).map(win => ({
-    id: win.id, appId: windowApp(win.id), title: win.title, minimized: win.stage === 'minimized',
-  }))
   const [pinnedApps, setPinnedApps] = useState(readPinnedApps)
   const desktopWindows = useRef<Pick<WindowState, 'id' | 'openedSeq'>[]>([])
   const [appearanceRequest, requestAppearance] = useState(0)
@@ -118,6 +115,11 @@ export default function App({ onLogout, onSession }: {
     extensionShortcuts.length > 0 || Boolean(windows.extensions || windows.files || windows.sessions) ||
       Object.keys(windows).some(id => id.startsWith('terminal-')) || startOpen,
   )
+  const pluginWindows = new Map((plugins ?? []).map(plugin => [`extension-${plugin.id}`, plugin]))
+  const running = Object.values(windows).map(win => ({
+    id: win.id, appId: windowApp(win.id), title: win.title, minimized: win.stage === 'minimized',
+    iconSrc: pluginWindows.get(win.id)?.iconPath,
+  }))
   const webShortcuts = useWebShortcuts()
   const startButton = useRef<HTMLButtonElement>(null)
   const startSearch = useRef<HTMLInputElement>(null)
@@ -581,6 +583,7 @@ export default function App({ onLogout, onSession }: {
           const closing = windows[win.id]?.openedSeq !== win.openedSeq
           return (
             <AppWindow key={win.openedSeq} binder={binder} win={win} appId={id} closing={closing}
+              iconSrc={pluginWindows.get(win.id)?.iconPath}
               onRequestClose={id === 'editor' ? () => editor.current?.requestClose() : undefined}
               onExited={removeClosingWindow}>
               {renderApp(id, win, closing)}

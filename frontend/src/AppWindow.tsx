@@ -12,10 +12,11 @@ function windowMotionDuration(style: CSSStyleDeclaration, token: 'overlay' | 'fe
   return Number.parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000)
 }
 
-export function AppWindow({ binder, win, appId, closing, children, onRequestClose, onExited }: {
+export function AppWindow({ binder, win, appId, iconSrc, closing, children, onRequestClose, onExited }: {
   binder: UseDesktopResult['binder']
   win: Pick<WindowState, 'id' | 'openedSeq' | 'title' | 'stage'>
   appId: AppId
+  iconSrc?: string
   closing: boolean
   children: ReactNode
   onRequestClose?: () => void
@@ -94,7 +95,7 @@ export function AppWindow({ binder, win, appId, closing, children, onRequestClos
       inert={closing}>
       <header className="titlebar" data-wm-drag>
         <span className="flex min-w-0 items-center gap-2">
-          <AppIcon id={appId} size={16} className="window-title-icon" />
+          <AppIcon id={appId} src={iconSrc} size={16} className="window-title-icon" />
           <span data-wm-title className="truncate">{win.title}</span>
         </span>
         <span className="window-controls" data-wm-controls>

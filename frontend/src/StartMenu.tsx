@@ -15,6 +15,7 @@ type SearchResultItem = {
   baseName?: string
   kind: '应用' | '扩展' | '网页'
   appId: AppIconId
+  iconSrc?: string
   external?: boolean
   open: () => void
   pinAppId?: AppId
@@ -72,6 +73,7 @@ export function StartMenu({
       baseName: plugin.name,
       kind: '扩展' as const,
       appId: 'extensions' as const,
+      iconSrc: plugin.iconPath,
       open: () => onOpenExtension(plugin),
     })),
     ...shortcuts.map(item => ({
@@ -175,7 +177,7 @@ export function StartMenu({
                         openAppContext({ source: event.currentTarget, point: { x: event.clientX, y: event.clientY } }, item.pinAppId!)
                       } : undefined}
                     >
-                      <AppIcon id={item.appId} size={32} />
+                      <AppIcon id={item.appId} src={item.iconSrc} size={32} />
                       <span className="start-result-text">
                         <span className="start-result-name">{item.name}</span>
                         <span className="start-result-kind">{item.kind}</span>
@@ -240,7 +242,7 @@ export function StartMenu({
                         className="start-shortcut-row"
                         onClick={() => onOpenExtension(plugin)}
                       >
-                        <AppIcon id="extensions" size={28} />
+                        <AppIcon id="extensions" src={plugin.iconPath} size={28} />
                         <span className="start-result-text">
                           <span className="start-result-name">{localizedPluginName(plugin)}</span>
                           <span className="start-result-kind">

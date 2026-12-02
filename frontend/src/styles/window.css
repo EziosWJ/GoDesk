@@ -53,6 +53,8 @@
   place-items: center;
 }
 
+.window-title-icon img { object-fit: contain; }
+
 .window-title-icon .shortcut-tile-fallback { display: none; }
 
 .window-controls {

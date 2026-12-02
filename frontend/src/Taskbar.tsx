@@ -17,8 +17,8 @@ const popupId = 'taskbar-popover'
 const commandMenuId = 'taskbar-command-menu'
 
 type Popup = keyof typeof popupLabels
-type RunningWindow = { id: string; appId: AppId; title: string; minimized: boolean }
-type Task = { key: string; appId: AppId; title: string; win?: RunningWindow }
+type RunningWindow = { id: string; appId: AppId; title: string; minimized: boolean; iconSrc?: string }
+type Task = { key: string; appId: AppId; title: string; iconSrc?: string; win?: RunningWindow }
 
 type TaskbarProps = {
   running: RunningWindow[]
@@ -66,7 +66,7 @@ function Clock() {
 }
 
 function getTasks(pinnedApps: AppId[], running: RunningWindow[]): Task[] {
-  const windowTask = (win: RunningWindow): Task => ({ key: win.id, appId: win.appId, title: win.title, win })
+  const windowTask = (win: RunningWindow): Task => ({ key: win.id, appId: win.appId, title: win.title, iconSrc: win.iconSrc, win })
   return [
     ...pinnedApps.flatMap((appId): Task[] => {
       const matches = running.filter(win => win.appId === appId && !win.id.startsWith('extension-'))
@@ -256,7 +256,7 @@ export function Taskbar({
   }
 
   function renderTask(task: Task, overflow = false) {
-    const { key, appId, title, win } = task
+    const { key, appId, title, iconSrc, win } = task
     return (
       <button key={key} type="button" className={overflow ? 'taskbar-window-button' : `taskbar-button${win ? ' taskbar-running' : ''}`}
         data-task-key={key} data-task-app={win?.id} aria-pressed={win ? focusedId === win.id : undefined}
@@ -278,7 +278,7 @@ export function Taskbar({
           event.preventDefault()
           openTaskMenu(task, { source: event.currentTarget })
         }}>
-        <AppIcon id={appId} size={24} className="taskbar-app-icon" />
+        <AppIcon id={appId} src={iconSrc} size={24} className="taskbar-app-icon" />
         {overflow && <span>{title}</span>}
       </button>
     )

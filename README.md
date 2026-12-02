@@ -44,6 +44,18 @@ goDesk brings files, a terminal, system monitoring, and service management into 
 
 The example listens on localhost. The default listen address is `0.0.0.0:5000`; use `-listen` to choose the address appropriate for your environment. See the [host privileges documentation](docs/privileges.md) for access and permission details.
 
+### Update GoDesk
+
+Run the command from a separate host shell, using the original installation path.
+
+```sh
+./godesk update
+```
+
+GoDesk checks the official GitHub Releases and verifies the download when a newer stable version is available. A single running instance at that installation restarts in place with the same PID and data directory. Terminal sessions end during the restart. Enabled plugins resume asynchronously. If the service is stopped, the command only replaces the executable. If multiple instances are running from the installation, stop the extra instances and retry.
+
+The previous executable is saved beside the installation as `godesk.previous`. If the new release fails to start, stop the instance and restore that executable after confirming the old version can read the data. Users running `v0.1` must first manually install a release that supports `update`. See [updates and manual recovery](docs/godesk-update-design.md).
+
 ### Host permissions
 
 Run goDesk as your usual Linux user. Once you start goDesk and sign in, open Terminal if you need passwordless administrator access. Click the shield icon in the status bar, copy the command, and run it in the terminal. The Linux account running goDesk must already have sudo authorization. You can also run these commands from the binary's directory in a host shell:

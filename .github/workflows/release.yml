@@ -10,6 +10,10 @@ on:
         description: '要发布的 tag（必须已存在）'
         required: true
         type: string
+      rebuild_from_ref:
+        description: '从手动触发时所选分支的提交重新构建指定 tag 的发布附件'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -25,7 +29,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.rebuild_from_ref && github.sha || inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Set up Go

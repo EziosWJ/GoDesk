@@ -30,7 +30,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
       GH_TOKEN: ${{ github.token }}
       GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
@@ -64,8 +64,11 @@ jobs:
           base = f'https://gitee.com/api/v5/repos/{quote(owner, safe="")}/{quote(repo, safe="")}'
           session = requests.Session()
 
-          def api(method, path, *, data=None, files=None, missing=False):
-              kwargs = {'timeout': (15, 180)}
+          class RetryableError(Exception):
+              pass
+
+          def api(method, path, *, data=None, files=None, missing=False, retryable=False):
+              kwargs = {'timeout': (60, 300)}
               if method in ('GET', 'DELETE'):
                   kwargs['params'] = {'access_token': token}
               else:
@@ -74,8 +77,13 @@ jobs:
                       kwargs['files'] = files
               try:
                   response = session.request(method, base + path, **kwargs)
-              except requests.RequestException:
-                  raise SystemExit(f'Gitee {method} request failed') from None
+              except requests.RequestException as exc:
+                  message = f'Gitee {method} {path}: {type(exc).__name__}'
+                  if retryable:
+                      raise RetryableError(message) from None
+                  raise SystemExit(message) from None
+              if retryable and (response.status_code in (408, 429) or response.status_code >= 500):
+                  raise RetryableError(f'Gitee {method} {path}: HTTP {response.status_code}')
               if missing and response.status_code == 404:
                   return None
               if not response.ok:
@@ -110,13 +118,32 @@ jobs:
           else:
               rid = api('POST', '/releases', data={**payload, 'target_commitish': target})['id']
           path = f'/releases/{rid}/attach_files'
-          current = api('GET', path)
           for asset in assets:
-              for old in current:
+              size = asset.stat().st_size
+              print(f'Uploading {asset.name} ({size} bytes)', flush=True)
+              for old in api('GET', path):
                   if old['name'] == asset.name:
                       api('DELETE', f"{path}/{old['id']}")
-              with asset.open('rb') as file:
-                  api('POST', path, files={'file': (asset.name, file)})
-              print(f'Uploaded {asset.name}', flush=True)
+              for attempt in range(1, 6):
+                  try:
+                      if attempt > 1:
+                          # A timed-out POST may have succeeded server-side.
+                          found = [a for a in api('GET', path, retryable=True) if a['name'] == asset.name]
+                          if any(str(a.get('size')) == str(size) for a in found):
+                              print(f'Confirmed uploaded {asset.name}', flush=True)
+                              break
+                          for old in found:
+                              api('DELETE', f"{path}/{old['id']}")
+                      with asset.open('rb') as file:
+                          api('POST', path, files={'file': (asset.name, file)}, retryable=True)
+                      print(f'Uploaded {asset.name}', flush=True)
+                      break
+                  except RetryableError as exc:
+                      print(f'{asset.name}: attempt {attempt}/5: {exc}', flush=True)
+                      session.close()
+                      session = requests.Session()
+                      if attempt == 5:
+                          raise SystemExit(f'Upload failed after retries: {asset.name}') from None
+                      time.sleep(min(10 * 2 ** (attempt - 1), 60))
           print(f'Gitee release synced: {tag}')
           PY

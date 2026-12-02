@@ -105,3 +105,12 @@ jobs:
             gh release create "$TAG" "$out"/godesk_*.tar.gz "$out/SHA256SUMS" \
               --title "$TAG" --generate-notes --verify-tag "${args[@]}"
           fi
+
+  sync-gitee:
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sync-gitee-release.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+    secrets: inherit

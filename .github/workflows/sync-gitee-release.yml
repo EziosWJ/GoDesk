@@ -1,0 +1,172 @@
+name: Sync Gitee Release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      GITEE_TOKEN:
+        required: true
+      GITEE_OWNER:
+        required: false
+      GITEE_REPO:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'GitHub Release tag to sync'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitee-release-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      GITEE_OWNER: ${{ vars.GITEE_OWNER || secrets.GITEE_OWNER }}
+      GITEE_REPO: ${{ vars.GITEE_REPO || secrets.GITEE_REPO }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Resolve source release
+        run: |
+          set -euo pipefail
+          : "${TAG:?Missing release tag}"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,name,body,isPrerelease,isDraft > "$RUNNER_TEMP/release.json"
+          mkdir -p "$RUNNER_TEMP/gitee-assets"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/gitee-assets"
+
+      - name: Sync metadata and attachments
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, subprocess, time
+          import requests
+          from urllib.parse import quote
+
+          owner, repo, token = (os.environ[k] for k in ('GITEE_OWNER', 'GITEE_REPO', 'GITEE_TOKEN'))
+          if not all((owner, repo, token)):
+              raise SystemExit('Configure GITEE_TOKEN, GITEE_OWNER and GITEE_REPO first.')
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          release = json.loads((root / 'release.json').read_text())
+          if release['isDraft']:
+              raise SystemExit('Draft releases are not synced.')
+          tag = release['tagName']
+          base = f'https://gitee.com/api/v5/repos/{quote(owner, safe="")}/{quote(repo, safe="")}'
+          session = requests.Session()
+
+          class RetryableError(Exception):
+              pass
+
+          def api(method, path, *, data=None, files=None, missing=False, retryable=False):
+              kwargs = {'timeout': (60, 300)}
+              if method in ('GET', 'DELETE'):
+                  kwargs['params'] = {'access_token': token}
+              else:
+                  kwargs['data'] = {'access_token': token, **(data or {})}
+                  if files:
+                      kwargs['files'] = files
+              try:
+                  response = session.request(method, base + path, **kwargs)
+              except requests.RequestException as exc:
+                  message = f'Gitee {method} {path}: {type(exc).__name__}'
+                  if retryable:
+                      raise RetryableError(message) from None
+                  raise SystemExit(message) from None
+              if retryable and (response.status_code in (408, 429) or response.status_code >= 500):
+                  raise RetryableError(f'Gitee {method} {path}: HTTP {response.status_code}')
+              if missing and response.status_code == 404:
+                  return None
+              if not response.ok:
+                  raise SystemExit(f'Gitee {method} {path} failed: HTTP {response.status_code}: {response.text.replace(token, "***")[:2000]}')
+              return response.json() if response.content else None
+
+          def upload(path, asset, attempt):
+              response_file = root / 'gitee-upload-response.json'
+              response_file.unlink(missing_ok=True)
+              cmd = ['curl', '--http1.1', '--ipv4', '--silent', '--show-error',
+                     '--connect-timeout', '30', '--max-time', '600',
+                     '--output', str(response_file), '--write-out',
+                     '%{http_code} %{size_upload} %{speed_upload}',
+                     '--header', 'Expect:', '--form-string', 'access_token=' + token,
+                     '--form', f'file=@{asset};type=application/octet-stream']
+              # Alternate between normal speed and a throttled connection.
+              if attempt >= 2:
+                  cmd += ['--limit-rate', '512k']
+              result = subprocess.run(cmd + [base + path], capture_output=True, text=True)
+              metrics = result.stdout.strip()
+              print(f'curl exit={result.returncode}, HTTP/bytes/speed={metrics}', flush=True)
+              if result.returncode:
+                  raise RetryableError(result.stderr.replace(token, "***").strip()[:1000] or f'curl exit {result.returncode}')
+              status = int(metrics.split()[0])
+              if status in (408, 429) or status >= 500:
+                  raise RetryableError(f'HTTP {status}')
+              if not 200 <= status < 300:
+                  body = response_file.read_text(errors='replace') if response_file.exists() else ''
+                  raise SystemExit(f'Gitee upload HTTP {status}: {body.replace(token, "***")[:2000]}')
+
+          assets = sorted((root / 'gitee-assets').iterdir())
+          for asset in assets:
+              if asset.stat().st_size > 100 * 1024 * 1024:
+                  raise SystemExit(f'Asset exceeds 100 MiB: {asset.name}')
+          # Wait for the mirror to contain the tag; do not create a tag on a wrong commit.
+          for attempt in range(30):
+              result = subprocess.run(['git', 'ls-remote', '--exit-code', '--tags',
+                  f'https://gitee.com/{owner}/{repo}.git', f'refs/tags/{tag}', f'refs/tags/{tag}^{{}}'],
+                  capture_output=True, text=True, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'}, timeout=30)
+              if result.returncode == 0 and result.stdout.strip():
+                  refs = {ref: sha for sha, ref in (line.split() for line in result.stdout.splitlines())}
+                  target = refs.get(f'refs/tags/{tag}^{{}}') or refs[f'refs/tags/{tag}']
+                  break
+              print(f'Waiting for Gitee tag ({attempt+1}/30)', flush=True)
+              time.sleep(20)
+          else:
+              raise SystemExit('Gitee mirror tag unavailable; retry after mirror synchronization.')
+
+          payload = {'tag_name': tag, 'name': release['name'] or tag,
+                     'body': release['body'] or tag,
+                     'prerelease': str(release['isPrerelease']).lower()}
+          existing = api('GET', '/releases/tags/' + quote(tag, safe=''), missing=True)
+          if existing:
+              rid = existing['id']
+              api('PATCH', f'/releases/{rid}', data=payload)
+          else:
+              rid = api('POST', '/releases', data={**payload, 'target_commitish': target})['id']
+          path = f'/releases/{rid}/attach_files'
+          for asset in assets:
+              size = asset.stat().st_size
+              print(f'Uploading {asset.name} ({size} bytes)', flush=True)
+              for old in api('GET', path):
+                  if old['name'] == asset.name:
+                      api('DELETE', f"{path}/{old['id']}")
+              for attempt in range(1, 4):
+                  try:
+                      if attempt > 1:
+                          # A timed-out POST may have succeeded server-side.
+                          found = [a for a in api('GET', path, retryable=True) if a['name'] == asset.name]
+                          if any(str(a.get('size')) == str(size) for a in found):
+                              print(f'Confirmed uploaded {asset.name}', flush=True)
+                              break
+                          for old in found:
+                              api('DELETE', f"{path}/{old['id']}")
+                      upload(path, asset, attempt)
+                      print(f'Uploaded {asset.name}', flush=True)
+                      break
+                  except RetryableError as exc:
+                      print(f'{asset.name}: attempt {attempt}/3: {exc}', flush=True)
+                      session.close()
+                      session = requests.Session()
+                      if attempt == 3:
+                          raise SystemExit(f'Upload failed after retries: {asset.name}') from None
+                      time.sleep(min(10 * 2 ** (attempt - 1), 60))
+          print(f'Gitee release synced: {tag}')
+          PY

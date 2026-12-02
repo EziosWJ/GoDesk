@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react'
-import { ArrowLeft, ArrowRight, ArrowUp, ChevronRight, FolderPlus, HardDrive, House, Search, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ArrowUp, ChevronRight, FolderPlus, HardDrive, House, LayoutList, List, Search, X } from 'lucide-react'
 import { announceFileChange, childPath, errorMessage, FileError, fileAction, filename as pathName, pathCrumbs, readDirectory, regularFile, type Conflict } from './hostFiles'
 import { FileIcon } from './fileIcons'
 import './styles/file-location-dialog.css'
@@ -88,6 +88,7 @@ export function FileLocationDialog(props: FileLocationDialogProps) {
   const [conflictPath, setConflictPath] = useState<string>()
   const request = useRef<AbortController>(undefined)
   const [query, setQuery] = useState('')
+  const [layout, setLayout] = useState<'list' | 'tiles'>('list')
   const [filename, setFilename] = useState(props.mode === 'save' ? props.initialName ?? '' : '')
   const [selectedPath, setSelectedPath] = useState<string>()
   const [error, setError] = useState('')
@@ -100,6 +101,7 @@ export function FileLocationDialog(props: FileLocationDialogProps) {
   const currentName = directory ? pathName(directory) : '主目录'
   const entries = (data?.entries ?? []).filter(file => file.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
   const canSelect = available && props.mode === 'folder' && props.canSelect(directory)
+  const tiled = props.mode === 'folder' && layout === 'tiles'
 
   useLayoutEffect(() => {
     const element = modal.current!
@@ -173,6 +175,12 @@ export function FileLocationDialog(props: FileLocationDialogProps) {
 
   function navigate(target: string, index?: number) {
     if (!busy) void loadLocation(target, index)
+  }
+
+  function changeLayout(next: typeof layout) {
+    if (next === layout) return
+    setLayout(next)
+    if (listing.current) listing.current.scrollTop = 0
   }
 
   function startDrag(event: PointerEvent<HTMLElement>) {
@@ -404,6 +412,16 @@ export function FileLocationDialog(props: FileLocationDialogProps) {
           <button type="submit" className="app-control" disabled={!available}>创建</button>
           <button type="button" className="app-control" onClick={() => { setNewFolder(undefined); setFolderError(''); listing.current?.focus() }}>取消</button>
         </form>}
+        {props.mode === 'folder' && <div className="file-location-views" role="group" aria-label="视图">
+          <button type="button" className="app-control file-location-icon" title="列表视图" aria-label="列表视图"
+            aria-pressed={!tiled} onClick={() => changeLayout('list')}>
+            <List size={16} aria-hidden="true" />
+          </button>
+          <button type="button" className="app-control file-location-icon" title="平铺视图" aria-label="平铺视图"
+            aria-pressed={tiled} onClick={() => changeLayout('tiles')}>
+            <LayoutList size={16} aria-hidden="true" />
+          </button>
+        </div>}
       </div>}
       {props.warning && <p className="file-location-error" role="status">{props.warning}</p>}
       {locationError && <p className="file-location-error" role="alert">{locationError}</p>}
@@ -416,7 +434,23 @@ export function FileLocationDialog(props: FileLocationDialogProps) {
             disabled={busy} onClick={() => navigate('/')}><HardDrive size={16} aria-hidden="true" />根目录</button>
         </nav>
         <div className="file-location-list" ref={listing} tabIndex={-1} role="region" aria-label={`${currentName}的内容`}>
-          <table aria-label="文件和文件夹">
+          {tiled ? <ul className="file-location-tiles" aria-label="文件和文件夹" role="list">
+            {entries.map(file => {
+              const content = <>
+                <FileIcon file={file} />
+                <span className="file-location-tile-text">
+                  <span className="truncate">{file.name}</span>
+                  <small className="truncate">{[file.type, file.size].filter(Boolean).join(' · ')}</small>
+                </span>
+              </>
+              return <li key={file.id}>
+                {file.directory
+                  ? <button type="button" title={file.name} className="file-location-entry" aria-label={file.name}
+                    onClick={() => navigate(file.directory!)}>{content}</button>
+                  : <span className="file-location-entry" title={file.name}>{content}</span>}
+              </li>
+            })}
+          </ul> : <table aria-label="文件和文件夹">
             <thead><tr><th scope="col">名称</th><th scope="col">类型</th><th scope="col">大小</th></tr></thead>
             <tbody>
               {entries.map(file => {
@@ -442,7 +476,7 @@ export function FileLocationDialog(props: FileLocationDialogProps) {
                 )
               })}
             </tbody>
-          </table>
+          </table>}
           {!entries.length && <p className="file-location-empty" role="status">{loading ? '正在读取目录…' : query.trim() ? '没有匹配的文件或文件夹。' : '此文件夹为空。'}</p>}
         </div>
       </div>

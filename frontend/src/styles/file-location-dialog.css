@@ -45,6 +45,8 @@
 .file-location-icon.app-control { padding-inline: 0; width: var(--godesk-control); }
 .file-location-arrows { display: flex; gap: 2px; }
 .file-location-tools { flex-wrap: wrap; background: var(--godesk-subtle); border-block: 1px solid var(--godesk-divider); }
+.file-location-views { display: flex; flex: none; gap: 2px; margin-inline-start: auto; }
+.file-location-views [aria-pressed='true'] { background: var(--godesk-selected); }
 
 .file-location-breadcrumbs, .file-location-search {
   display: flex;
@@ -117,6 +119,25 @@
 .file-location-entry { display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--godesk-row-compact); padding-inline: 10px; text-align: start; }
 .file-location-entry:focus-visible { outline-offset: -2px; }
 .file-location-empty { padding: 18px 12px; color: var(--godesk-muted); }
+
+.file-location-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 154px), 1fr));
+  gap: 6px;
+  padding: 10px;
+}
+.file-location-tiles .file-location-entry {
+  min-height: 55px;
+  border-radius: var(--godesk-radius-control);
+}
+.file-location-tiles button.file-location-entry:hover { background: var(--godesk-hover); }
+.file-location-tiles .file-type-icon { width: 28px; height: 28px; flex: none; }
+.file-location-tile-text { display: grid; min-width: 0; gap: 1px; }
+.file-location-tile-text small {
+  color: var(--godesk-muted);
+  font-size: var(--text-godesk-caption);
+  line-height: var(--text-godesk-caption--line-height);
+}
 
 .file-location-form { flex: none; border-top: 1px solid var(--godesk-divider); background: var(--godesk-subtle); }
 .file-location-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 6px 12px; padding: 10px 16px; }
